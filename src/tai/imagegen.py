@@ -1,6 +1,10 @@
 """Streamed image generation: ``POST /v1/image/generate/stream`` (TiinyOS 1.1.1, see cards/tiinyos-app.md).
 
-Not in the device's OpenAPI; read from the TiinyOS app's chat code, not yet run live. The body names
+Not in the device's OpenAPI; read from the TiinyOS app's chat code. Checked live 2026-11-29: events
+``start`` (``total_steps``), ``completed`` (the picture, ``step == total_steps``), ``end``; errors come as
+an ``error`` event in a 200 answer. Per-step frames (``preview``) come only when the body asks for them with
+``stream_return_steps: [steps]``: Z-Image-Turbo sends them (and takes ~2.5x longer), HiDream refuses
+them. tai doesn't ask, so its step bar only fills at the end. The body names
 width and height instead of ``size``; each SSE frame is ``{step, total_steps, image, status}``, where
 ``image`` is base64 or a data URI (a preview while it works, the picture at the end). The app counts it
 done on ``status`` finished/completed, an ``end`` event, or the last step with an image; an ``error``
