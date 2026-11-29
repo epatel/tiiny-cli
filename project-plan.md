@@ -98,6 +98,7 @@ One line each; the how and why live in the cards and the code.
 - 2026-11-29 — `tai top` takes CPU/RAM from `/api/v1/npu/status` and disk from `/api/v1/sys/storage` when `/api/v1/sys/status` is missing (removed by the device's 2026-11-28 update); unreported figures say so instead of 0. User report.
 - 2026-11-29 — dev.tiiny.ai (official docs, SDK v0.0.7) read; the device picks its Anthropic and Ollama gateways by Host name, so `tai serve` forwards `…/anthropic/*` and `…/ollama/*` with that Host and accepts the key as `x-api-key` too. Routes checked live, generation through them not yet. User request.
 - 2026-11-29 — Card tailscale: the device runs Tailscale (`NeedsLogin`) but no way to sign it in is known; README and card serve call `tai serve` an alternative to Tailscale. User request.
+- 2026-11-29 — Version 0.4.0, tagged `v0.4.0` (`tai serve` forwards the device's Anthropic and Ollama gateways). User request.
 - 2026-11-29 — Version 0.3.0, tagged `v0.3.0` (TiinyOS 1.1.1 support, `tai imports`, `--effort`, `--hf-token`, `tai top` fix). User request.
 - 2026-11-18 — `tai models` shows Params and Size (catalog `params`, `total_size`) and is grouped by type, then smallest first (`--sort name` for names); `/tiiny models` the same. User request.
 - 2026-11-16 — `tai-top` is now `tai top`, one program instead of two (same options; global `--device`/`--url` now come before `top`). User request.
