@@ -1,19 +1,12 @@
 # TiinyOS desktop app as an API reference
 
-The TiinyOS app (`/Applications/TiinyOS.app`, Electron, read at version 1.0.3 on 2026-11-20) is the most complete client of the device. When the device's `/openapi.json` and the official CLI don't show how something is done, the app's code does. `tai update`, `tai rm` and downloads in `tai status` came from it.
+The TiinyOS app (`/Applications/TiinyOS.app`, Electron) is the most complete client of the device. When the device's `/openapi.json` and the official CLI don't show how something is done, the app's code does. `tai update`, `tai rm` and downloads in `tai status` came from it. Read at 1.0.3 (2026-11-20) and 1.1.1 (2026-11-29).
 
 ## Where the code is
 
-- `Contents/Resources/app.asar` (160 MB, one archive). The app's own code is minified JavaScript under `/out/renderer/js/*.js` (the UI; almost all device calls) and `/out/main/index.js` (10 MB; upgrades, connectors, vendor SDKs).
-- Search the archive as bytes; no unpacking needed. `grep -o` with a long `.{n}` context is too slow on it (minutes). Use Python:
-
-```python
-import mmap, re
-f = open("/Applications/TiinyOS.app/Contents/Resources/app.asar", "rb")
-m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-for hit in re.finditer(rb"/api/v1/models/\$\{[^}]*\}/update", m):   # a route, a field name, a UI string
-    print(m[hit.start() - 400: hit.end() + 900].decode("utf8", "replace"), "\n----")
-```
+- Since 1.1.1: unpacked, **unminified** JavaScript in `Contents/Resources/app/dist/`. Device calls are in `main/index.js` (6 MB); `renderer/` is the UI. The bundle keeps `// src/main/<module>.ts` markers, so read a whole module by name (split the file on `^// (src/\S+)`). Good starting points: `model-network-routes.ts` (every model route with its method), `model-import-transport.ts`, `model-control-transport.ts`, `chat-network-routes.ts`, `features/vault-settings/device-information-http.ts`.
+- The app no longer calls the device directly: it goes through a local "PC Service" at `http://127.0.0.1:60000` that adds `/services/<name>` (`api`, `model`, `kb`, `auth`, `chat-history`, …) in front of the device path. Strip that prefix; the device paths are unchanged.
+- 1.0.3 was one `app.asar` (minified, `/out/renderer/js/*.js`); search such an archive as bytes with `mmap` + `re`, since `grep -o` with a long context takes minutes.
 
 - Read around a hit for the HTTP method, the body, and which response fields the app reads (it lists them one by one, which gives the response shape).
 - Many hits are not the device: `/out/main/index.js` bundles vendor SDKs (`/v1/agents`, `/v1/libraries`, `/v1/fine_tuning`, Google `:signBlob`), and firmware-upgrade fields are also called `need_update`. Confirm a route against the device before using it.
@@ -49,5 +42,12 @@ Knowledge base (`/kb`):
 - `POST /kb/delete-memory`, `PATCH /kb/sources/{id}`, `/kb/upload/stream`, `/kb/finalize/stream`: not tried.
 
 Not on the device gateway (404 there; they belong to the app's local connector server or the cloud): `/v1/backup`, `/v1/restore/sse`, `/v1/config/*`, `/v1/gmail|outlook|calendar|telegram|discord|whatsapp|x/*`, `/v1/credits`, `/v1/status`, `/v1/data/state`, `/api/upgrade/*`, `/api/v2/*`.
+
+New in 1.1.1 (from the code only, 2026-11-29, device off; none tried):
+- Import jobs: `GET import/{id}`, `GET import/{id}/events` (SSE, to re-attach), `POST import/{id}/pause|resume|cancel`, `DELETE import/{id}`. `POST import` still streams SSE, now with named events (`init`, `snapshot`, `progress`, `heartbeat`, `done`, `error`), `import_id`, `attached_to_existing`/`actual_import_id`, the status as `import_status` or `status`, and an optional `hf_token` in the body. 409/400/422 with `MODEL_ID_CONFLICT` = the name is taken. The app ends on a `done` event, or on a progress event whose status is completed/failed/error/cancelled. `tai import` follows these rules (status from either field; a stream that closes before done is an error).
+- `GET /api/v1/models/{id}/get_progress`; download POST answers 507 when storage is full.
+- `POST /v1/image/generate/stream` (SSE): body `{model, prompt, width, height, steps, guidance_scale?, seed, sampling_method: "DPM++ 2M", batch_size, negative_prompt, priority, app_id}`; frames `{step, total_steps, image (base64 or data URI), status}`, done on `status` finished/completed, `type: end`, or the last step with an image. Catalog rows carry the model's `steps` and `guidance_scale` defaults.
+- Chat: `thinking_enabled: bool` + `reasoning_effort` (levels from the catalog's `reasoning_levels` or `thinking.levels`) next to `chat_template_kwargs.enable_thinking`. Text-only models with "ocr" in the name get an image-input probe.
+- `GET /api/v1/sys/tailscale`; `GET /api/v2/sys/network`, `/api/v2/sys/wifi/connection_status` (v1 as fallback); `POST /api/v1/models/trial/activate`; `GET /api/services/resource-usage` (+ `/ws`), `/api/services/apps/metadata`; `GET /api/v1/models/online_models/{id}/icon|desc_icon`; `/kb/retrieve`, `/kb/model/chat/completions`, `PUT /kb/user-context/profile`.
 
 Recheck after an app update: routes and field names can change, and the bundle file names carry a hash.

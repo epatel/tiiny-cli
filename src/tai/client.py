@@ -200,6 +200,8 @@ class TiinyClient:
         except httpx.ReadTimeout as e:
             raise TiinyError(f"No progress from the device for {DOWNLOAD_IDLE_TIMEOUT:.0f}s while importing. "
                              "Check `tai status`; the device may still be working on it.") from e
+        raise TiinyError("The device closed the import before saying it was done. "
+                         "Check `tai models`; it may still be working on it.")
 
     def downloading(self) -> list[dict]:
         """Catalog rows of models the device is downloading right now (``progress`` in %)."""

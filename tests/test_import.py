@@ -56,6 +56,14 @@ def test_stream_event_states():
     assert event_state("done", {"success": True, "status": "completed", "stage_name": "complete", "progress": 100}) == "done"
 
 
+def test_stream_event_states_since_tiinyos_1_1_1():
+    assert event_state("progress", {"import_status": "failed"}) == "error"
+    assert event_state("snapshot", {"import_status": "canceled"}) == "error"
+    assert event_state("done", {"import_id": "imp-1"}) == "done"
+    assert event_state("progress", {"import_status": "completed", "progress": 100}) == "done"
+    assert event_state("heartbeat", {"import_status": "converting"}) == "progress"
+
+
 def sse(*events):
     return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
 
@@ -68,6 +76,14 @@ def test_client_streams_an_import_until_done():
     events = list(TiinyClient(Settings("dev", "tok")).import_model({"hf_url": URL}))
     assert [e["progress"] for e in events] == [30, 100]
     assert json.loads(route.calls[0].request.content) == {"hf_url": URL}
+
+
+@respx.mock
+def test_client_import_that_ends_without_done_is_an_error():
+    respx.post("http://dev/api/v1/models/import").mock(return_value=httpx.Response(200, text=sse(
+        ("progress", {"import_status": "converting", "progress": 60}))))
+    with pytest.raises(TiinyError, match="before saying it was done"):
+        list(TiinyClient(Settings("dev", "tok")).import_model({"hf_url": URL}))
 
 
 @respx.mock

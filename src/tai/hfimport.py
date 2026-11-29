@@ -9,8 +9,9 @@ The app does it in three steps, and so does tai:
 2. The request (``import_request``) is filled from that: the device picks the toolkit (the converter
    for the model's architecture) and the base model; the user gives only a name, a description and
    whether reasoning is on.
-3. ``POST import`` streams SSE progress (``status``, ``stage``/``stage_name``, ``progress``,
-   ``success``, ``error``/``error_code``) until ``done`` with status completed.
+3. ``POST import`` streams SSE progress (``status`` or, since TiinyOS 1.1.1, ``import_status``,
+   ``stage``/``stage_name``, ``progress``, ``success``, ``error``/``error_code``) until a ``done``
+   event, or a progress event whose status is completed (the app's rules since 1.1.1).
 
 The app's own requirements: ``.safetensors`` files, a public license that allows direct download.
 """
@@ -45,7 +46,7 @@ REASONS = {
     "INVALID_HF_URL": "Not a Hugging Face model URL.",
     "INVALID_MODEL_ID": "Invalid model name.",
 }
-_FAILED = {"failed", "error", "cancelled", "cancel_request"}
+_FAILED = {"failed", "error", "cancelled", "canceled", "cancel_request"}
 
 
 @dataclass(frozen=True)
@@ -179,27 +180,27 @@ def error_text(detail) -> str:
     if isinstance(detail, dict):
         inner = detail.get("detail") if isinstance(detail.get("detail"), dict) else detail
         code = first(inner.get("reason_code"), inner.get("code"))
-        return REASONS.get(code) or first(inner.get("message"), inner.get("msg"), inner.get("error"), code, str(detail))
+        return REASONS.get(code) or first(inner.get("error_message"), inner.get("message"), inner.get("msg"), inner.get("error"), code, str(detail))
     return str(detail)
 
 
 def event_state(event: str, ev: dict) -> str:
-    """``done``, ``error`` or ``progress`` for an import stream event (the app's rules)."""
+    """``done``, ``error`` or ``progress`` for an import stream event (the TiinyOS app's rules)."""
     if event == "error" or _failed(ev):
         return "error"
-    return "done" if event == "done" and _completed(ev) else "progress"
+    return "done" if event == "done" or event_status(ev) == "completed" else "progress"
+
+
+def event_status(ev: dict) -> str:
+    """The import's status, lower case: the device sends ``import_status`` or ``status``."""
+    return first(ev.get("import_status"), ev.get("status")).lower()
 
 
 def _failed(ev: dict) -> bool:
-    signs = (ev.get("success") is False, first(ev.get("status")).lower() in _FAILED, ev.get("error"), ev.get("error_code"))
+    signs = (ev.get("success") is False, event_status(ev) in _FAILED, ev.get("error"), ev.get("error_code"))
     return any(signs)
-
-
-def _completed(ev: dict) -> bool:
-    stage = first(ev.get("stage_name"), ev.get("stage")).lower()
-    return ev.get("success") is True and first(ev.get("status")).lower() == "completed" and stage == "complete"
 
 
 def event_note(ev: dict) -> str:
     """A short progress note, e.g. 'downloading model' or 'converting'."""
-    return first(ev.get("stage_name"), ev.get("stage"), ev.get("status"), ev.get("message"))
+    return first(ev.get("stage_name"), ev.get("stage"), event_status(ev), ev.get("message"))
