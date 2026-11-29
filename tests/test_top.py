@@ -84,22 +84,32 @@ def test_render_small_terminal_and_no_data():
 class FakeClient:
     def __init__(self, fail=False):
         self.fail = fail
+        self.storage_reads = 0
 
     def sys_status(self):
-        if self.fail is True:
-            raise OSError("no route")
+        if self.fail == "status":
+            raise OSError("404")
         return STATUS
 
     def npu(self):
+        if self.fail is True:
+            raise OSError("no route")
         return NPU
 
     def running(self):
         return RUNNING
 
-    def npu_chip(self):
+    def npu_hardware(self):
         if self.fail == "chip":
             raise OSError("404")
-        return {"temp_c": 61.0, "power_w": None}
+        if self.fail == "status":  # the device after its 2026-11-28 update
+            return {"hm_smi_available": False, "devices": [], "cpu": {"total_percent": 11.4},
+                    "memory": {"usage_percent": 15.8}}
+        return {"devices": [{"temp_c": 61.0, "power_w": None}]}
+
+    def storage(self):
+        self.storage_reads += 1
+        return {"total_bytes": 1000, "used_bytes": 250}
 
 
 def test_poller_keeps_history_and_reports_errors():
@@ -116,6 +126,18 @@ def test_poller_samples_without_the_chip_route():
     p = Poller(FakeClient(fail="chip"), 1.0)
     p.poll_once()
     assert len(p.samples) == 1 and p.samples[0].temp is None and p.error == ""
+
+
+def test_poller_samples_without_sys_status():
+    fake = FakeClient(fail="status")
+    p = Poller(fake, 1.0)
+    p.poll_once()
+    p.poll_once()
+    s = p.samples[-1]
+    assert p.error == "" and (s.cpu, s.mem, s.gpu, s.disk, s.budget) == (11.4, 15.8, None, 25.0, 52)
+    assert fake.storage_reads == 1  # once a minute
+    text = "\n".join(render(p.view("x"), Box(80, 30)))
+    assert "15.8%" in text and "GPU" in text and "not reported" in text and "0 B / 0 B" not in text
 
 
 def test_keys():

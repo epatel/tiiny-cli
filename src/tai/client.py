@@ -279,7 +279,9 @@ class TiinyClient:
         return self._json("GET", "/api/v1/sys/device_info")
 
     def storage(self) -> dict:
-        return self._json("GET", "/api/v1/sys/storage")
+        """``total_bytes``, ``used_bytes``, ``remaining_bytes``, ``details`` (wrapped in ``data`` since 2026-11-28)."""
+        d = self._json("GET", "/api/v1/sys/storage")
+        return d.get("data", d) if isinstance(d, dict) else d
 
     def tailscale(self) -> dict:
         """Tailscale on the device (TiinyOS 1.1.1, not yet run live): ``status``, ``backend_state``

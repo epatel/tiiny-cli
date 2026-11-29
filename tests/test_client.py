@@ -151,3 +151,10 @@ def test_download_without_room_says_so(client):
         return_value=httpx.Response(507, json={"detail": "Insufficient storage"}))
     with pytest.raises(TiinyError, match="Not enough storage on the device for q/Big"):
         list(client.download("q/Big"))
+
+
+@respx.mock
+def test_storage_unwraps_data(client):
+    respx.get(f"{BASE}/api/v1/sys/storage").mock(return_value=httpx.Response(
+        200, json={"data": {"total_bytes": 10, "used_bytes": 4}}))
+    assert client.storage()["used_bytes"] == 4

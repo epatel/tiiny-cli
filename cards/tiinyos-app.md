@@ -50,4 +50,13 @@ New in 1.1.1 (from the code only, 2026-11-29, device off; none tried live). tai 
 - Chat: `thinking_enabled: bool` + `reasoning_effort` (levels from the catalog's `reasoning_levels` or `thinking.levels`) next to `chat_template_kwargs.enable_thinking`. Text-only models with "ocr" in the name get an image-input probe.
 - `GET /api/v1/sys/tailscale` → `{status: "ok", backend_state, authenticated, self {online}, ipv4, ipv6}` (an error has `detail`/`error`/`success: false`); `GET /api/v2/sys/network`, `/api/v2/sys/wifi/connection_status` (v1 as fallback); `POST /api/v1/models/trial/activate`; `GET /api/services/resource-usage` (+ `/ws`), `/api/services/apps/metadata`; `GET /api/v1/models/online_models/{id}/icon|desc_icon`; `/kb/retrieve`, `/kb/model/chat/completions`, `PUT /kb/user-context/profile`.
 
+Seen live on the device after its 2026-11-28 update (2026-11-29):
+- `GET /api/v1/sys/status` is gone (404). `tai top` needed it for every sample; now it is optional there, and CPU/RAM come from `/api/v1/npu/status`, the disk from `/api/v1/sys/storage` (once a minute).
+- `/api/v1/npu/status` answers `hm_smi_available: false, devices: []`: no NPU load, NPU memory, temperature or power, only `cpu.total_percent` and `memory.usage_percent` (the app then shows NPU 0%). `tai top` shows NPU memory and GPU as "not reported".
+- `/api/v1/sys/storage` is wrapped in `data` (`TiinyClient.storage` unwraps it).
+- `/api/v1/sys/tailscale` → `{backend_state: "NeedsLogin", authenticated, enabled, self: null, ipv4: [], ipv6: [], device_name, …}`, no `status` field.
+- Catalog `thinking.levels`: Qwen3.6-35B-A3B-Turbo `[low]`, Qwen3.8-27B and its heretic `[low, medium, xhigh]`, gpt-oss-120b `[low, medium, high]` (whether the device acts on `reasoning_effort` is not checked yet).
+- A finished import keeps `import_metadata` (hf_url, revision, commit) with `import_id`/`import_status` null.
+- The device came back on a new IP (`192.168.68.83`); `tiiny scan` finds it and updates `deviceAddress`.
+
 Recheck after an app update: routes and field names can change, and the bundle file names carry a hash.

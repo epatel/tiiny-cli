@@ -51,12 +51,16 @@ class Box:
 
 @dataclass
 class Readings:
-    """The raw answers of one poll: /sys/status, /models/npu/status, /models/running and the
-    NPU chip's entry in /npu/status ({} when the device doesn't have that route)."""
+    """The raw answers of one poll: /sys/status, /models/npu/status, /models/running, the NPU chip's
+    entry in /npu/status, all of /npu/status, and /sys/storage. {} for a route the device doesn't have:
+    the update of 2026-11-28 removed /sys/status, and /npu/status lists no chip when ``hm_smi_available``
+    is false, so CPU and RAM then come from /npu/status and the disk from /sys/storage."""
     status: dict
     npu: dict
     running: dict
     chip: dict = field(default_factory=dict)
+    hardware: dict = field(default_factory=dict)
+    storage: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -76,7 +80,7 @@ class Sample:
     mem: float
     mem_used: int
     mem_total: int
-    gpu: float
+    gpu: float | None  # None when the device doesn't report it (no /sys/status)
     npu: float
     npu_mem_used: int  # MB
     npu_mem_total: int  # MB
@@ -98,26 +102,38 @@ class Sample:
 
 def parse(r: Readings, now: float) -> Sample:
     """A Sample from one poll's readings."""
-    status, npu, running = r.status, r.npu, r.running
+    status = r.status
     # the chip's own figures (what the TiinyOS Dashboard shows) win over /sys/status, whose NPU load
     # reads 20-90% on an idle device and whose NPU memory is a quarter of the chip's (2026-11-20)
     old = (status.get("npus") or [{}])[0]
     chip = {"utilization_percent": r.chip.get("util_percent"), "memory_used_mb": r.chip.get("mem_used_mb"),
             "memory_total_mb": r.chip.get("mem_total_mb")}
     chip = {k: old.get(k, 0) if v is None else v for k, v in chip.items()}
-    mem, disk, cpu = status.get("memory", {}), status.get("disk", {}), status.get("cpu", {})
-    cores = list(cpu.get("per_core_percent", []))
+    cpu, cores = _cpu(r)
+    mem, disk = _memory(r), status.get("disk") or r.storage
+    gpu = status.get("gpu")
     return Sample(
-        # the device's total_percent disagrees with its own per-core figures (0.0 next to cores at 40%),
-        # so the total is their mean
-        when=now, cpu=sum(cores) / len(cores) if cores else cpu.get("total_percent", 0.0), cores=cores,
+        when=now, cpu=cpu, cores=cores,
         mem=mem.get("usage_percent", 0.0), mem_used=mem.get("used_bytes", 0), mem_total=mem.get("total_bytes", 0),
-        gpu=status.get("gpu", {}).get("utilization_percent", 0.0),
+        gpu=gpu.get("utilization_percent", 0.0) if gpu else None,
         npu=chip["utilization_percent"], npu_mem_used=int(chip["memory_used_mb"]),
         npu_mem_total=int(chip["memory_total_mb"]),
         disk_used=disk.get("used_bytes", 0), disk_total=disk.get("total_bytes", 0),
-        budget=npu.get("npu_used", 0), models=_models(running, now),
+        budget=r.npu.get("npu_used", 0), models=_models(r.running, now),
         temp=r.chip.get("temp_c"), power=r.chip.get("power_w"))
+
+
+def _cpu(r: Readings) -> tuple[float, list[float]]:
+    """(total %, per-core %). The device's total_percent disagreed with its own per-core figures
+    (0.0 next to cores at 40%), so with cores the total is their mean."""
+    cpu = r.status.get("cpu") or r.hardware.get("cpu") or {}
+    cores = list(cpu.get("per_core_percent", []))
+    return (sum(cores) / len(cores) if cores else cpu.get("total_percent", 0.0)), cores
+
+
+def _memory(r: Readings) -> dict:
+    """/sys/status's memory (bytes and %), else /npu/status's (% only)."""
+    return r.status.get("memory") or r.hardware.get("memory") or {}
 
 
 def _models(running: dict, now: float) -> list[ModelRow]:
@@ -238,14 +254,21 @@ def _panel(title: str, values: list[float], box: Box, g: Glyphs) -> list[str]:
         [f"{labels[i]} {g.tick}{row}" if i in labels else f"    {g.vline}{row}" for i, row in enumerate(rows)]
 
 
+def _amount(used: int, total: int, pct: float | None = None) -> str:
+    """'14 GB /  31 GB'; the percentage when the device gives no sizes; else 'not reported'."""
+    if total:
+        return f"{size(used):>9} / {size(total)}"
+    return f"{pct:>7.1f}%" if pct is not None else "  not reported"
+
+
 def _meters(s: Sample, box: Box, g: Glyphs) -> list[str]:
     w = max(10, box.width - 40)
     lines = [_rule("", box.width, g),
-             f"NPU mem {bar(s.npu_mem, w, g)} {size(s.npu_mem_used * 2**20):>9} / {size(s.npu_mem_total * 2**20)}",
-             f"Memory  {bar(s.mem, w, g)} {size(s.mem_used):>9} / {size(s.mem_total)}",
+             f"NPU mem {bar(s.npu_mem, w, g)} {_amount(s.npu_mem_used * 2**20, s.npu_mem_total * 2**20)}",
+             f"Memory  {bar(s.mem, w, g)} {_amount(s.mem_used, s.mem_total, s.mem)}",
              f"Budget  {bar(s.budget, w, g)} {s.budget:>7}% held by models",
-             f"GPU     {bar(s.gpu, w, g)} {s.gpu:>7.1f}%",
-             f"Disk    {bar(s.disk, w, g)} {size(s.disk_used):>9} / {size(s.disk_total)}"]
+             f"GPU     {bar(s.gpu or 0.0, w, g)} " + (f"{s.gpu:>7.1f}%" if s.gpu is not None else "  not reported"),
+             f"Disk    {bar(s.disk, w, g)} {_amount(s.disk_used, s.disk_total)}"]
     return lines + _cores(s.cores, box, g)
 
 
@@ -267,6 +290,9 @@ def _model_lines(s: Sample, box: Box, g: Glyphs) -> list[str]:
 
 
 # -- polling and the screen -------------------------------------------------------------
+STORAGE_EVERY = 60.0  # seconds between /sys/storage reads
+
+
 class Poller:
     """Fetches samples in the background and keeps the history."""
 
@@ -274,6 +300,7 @@ class Poller:
         self.client, self.interval = client, interval
         self.samples: deque[Sample] = deque(maxlen=HISTORY)
         self.error, self.paused = "", False
+        self._storage_at, self._storage_cache = 0.0, {}
         self._stop = threading.Event()
         self.thread = threading.Thread(target=self._loop, daemon=True)
 
@@ -286,17 +313,29 @@ class Poller:
     def poll_once(self) -> None:
         try:
             c = self.client
-            self.samples.append(parse(Readings(c.sys_status(), c.npu(), c.running(), self._chip()), time.time()))
+            npu, running = c.npu(), c.running()  # what every device answers; the rest is optional
+            hardware = self._optional(c.npu_hardware)
+            chip = (hardware.get("devices") or [{}])[0]
+            status = self._optional(c.sys_status)
+            storage = {} if status else self._storage()
+            self.samples.append(parse(Readings(status, npu, running, chip, hardware, storage), time.time()))
             self.error = ""
         except Exception as e:  # noqa: BLE001 — show any failure and keep polling
             self.error = f"device unreachable: {e}"[:200]
 
-    def _chip(self) -> dict:
-        """Temperature and power are extras: a device without the route still gets its sample."""
+    @staticmethod
+    def _optional(read) -> dict:
+        """A route some devices don't have (or that fails now and then): {} instead of no sample."""
         try:
-            return self.client.npu_chip()
+            return read()
         except Exception:  # noqa: BLE001
             return {}
+
+    def _storage(self) -> dict:
+        """/sys/storage at most once a minute: the disk fills slowly."""
+        if time.time() - self._storage_at > STORAGE_EVERY:
+            self._storage_at, self._storage_cache = time.time(), self._optional(self.client.storage)
+        return self._storage_cache
 
     def _loop(self) -> None:
         while not self._stop.is_set():
