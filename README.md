@@ -70,6 +70,7 @@ tai ask "explain RAII in two sentences"
 git diff | tai ask -m coder "review this diff"
 tai ask -f photo.jpg "what's in this picture?"   # vision model (Qwen3.6)
 tai ask --think --show-thinking "hard puzzle…"   # toggle reasoning
+tai ask --effort high "hard puzzle…"             # reasoning effort (models whose catalog lists levels; tai info shows them)
 
 tai chat                    # interactive; /help inside for commands
                             # /think hide shows a spinner instead of the reasoning text
@@ -96,7 +97,7 @@ tai agent "fix the failing test"   # start with a task; -c continues here
 tai mcp                     # MCP servers the agent uses (.mcp.json, ~/.config/tai/mcp.json)
 tai skills                  # skills it can use (.claude/skills, ~/.claude/skills, ~/.config/tai/skills)
 
-tai status                  # NPU usage, downloads in progress
+tai status                  # NPU usage, downloads in progress, Tailscale (when the device reports it)
 tai usage                   # tokens and requests per day and model this week (-w 1: last week)
 tai top                     # live full-screen view: NPU/CPU graphs, memory, models (q quits; --ascii for plain ASCII)
 tai load qwen3.6            # pre-load; tai unload --all
@@ -104,6 +105,8 @@ tai download                # store models not on the device; tai download kokor
 tai update                  # models with a newer version in the store; tai update kokoro
 tai rm kokoro               # delete a model from the device (asks first)
 tai import acme/Model-7B     # import a Hugging Face model (--check: only ask if it can; no arg: converters)
+                             # gated or private models: --hf-token or HF_TOKEN
+tai imports                  # imports in progress; tai imports pause|resume|cancel|follow NAME
 tai info omni               # what a model is (incl. context window) + the options it reports (--json, --no-load)
 tai config set default.chat coder              # preferred model per task
 tai config set think off                       # default reasoning mode

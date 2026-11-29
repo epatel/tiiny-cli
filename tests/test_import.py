@@ -8,6 +8,7 @@ import respx
 from click.testing import CliRunner
 
 import tai.cli as cli_mod
+from tai import hfimport
 from tai.client import TiinyClient, TiinyError
 from tai.config import Settings
 from tai.hfimport import HfModel, ImportChoice, ImportOptions, Inspection, event_state
@@ -154,3 +155,70 @@ def test_check_only_and_refusals(monkeypatch):
 def test_no_model_lists_usable_converters(monkeypatch):
     r = run(FakeClient(SUPPORTED), monkeypatch, "import")
     assert "Qwen converter" in r.output and "old" not in r.output and "1 converters" in r.output
+
+
+def test_hf_token_goes_in_the_import_body(monkeypatch):
+    fake = FakeClient(SUPPORTED)
+    monkeypatch.setenv("HF_TOKEN", "hf_secret")
+    assert run(fake, monkeypatch, "import", "acme/Tiny-7B", input="y\n").exit_code == 0
+    assert fake.imported[0]["hf_token"] == "hf_secret"
+    monkeypatch.delenv("HF_TOKEN")
+    run(fake, monkeypatch, "import", "acme/Tiny-7B", "--name", "Other", input="y\n")
+    assert "hf_token" not in fake.imported[1]
+
+
+CATALOG = [
+    {"id": "q/Coder", "display_name": "Coder", "status": "downloaded"},
+    {"id": "me/Tiny", "display_name": "Tiny", "import_id": "imp-1", "import_status": "running",
+     "stage_name": "converting", "progress": 40},
+    {"id": "me/Old", "display_name": "Old", "import_metadata": {"import_id": "imp-0", "import_status": "completed"}},
+    {"id": "me/Gone", "display_name": "Gone", "import_metadata": {"import_id": "imp-2", "status": "failed"}},
+]
+
+
+def test_import_jobs_from_the_catalog():
+    jobs = hfimport.import_jobs(CATALOG)
+    assert [(j.id, j.name, j.status) for j in jobs] == [("imp-1", "Tiny", "running"), ("imp-2", "Gone", "failed")]
+    assert hfimport.find_job(jobs, "tiny").id == "imp-1" and hfimport.find_job(jobs, "imp-2").name == "Gone"
+    with pytest.raises(ValueError, match="Tiny \\(imp-1\\)"):
+        hfimport.find_job(jobs, "Old")
+
+
+class JobClient(FakeClient):
+    def __init__(self):
+        super().__init__(SUPPORTED)
+        self.controls: list[tuple[str, str]] = []
+
+    def import_jobs(self):
+        return hfimport.import_jobs(CATALOG)
+
+    def import_control(self, job_id, action):
+        self.controls.append((job_id, action))
+        return {"success": True}
+
+    def import_events(self, job_id):
+        self.controls.append((job_id, "follow"))
+        yield {"progress": 100, "import_status": "completed"}
+
+
+def test_imports_lists_and_controls_jobs(monkeypatch):
+    fake = JobClient()
+    r = run(fake, monkeypatch, "imports")
+    assert "Tiny" in r.output and "converting" in r.output and "40%" in r.output and "Old" not in r.output
+    assert run(fake, monkeypatch, "imports", "cancel", "Tiny").exit_code == 0
+    assert run(fake, monkeypatch, "imports", "follow", "imp-2").exit_code == 0
+    assert fake.controls == [("imp-1", "cancel"), ("imp-2", "follow")]
+    r = run(fake, monkeypatch, "imports", "pause", "nobody")
+    assert r.exit_code == 2 and "imports in progress" in r.output
+
+
+@respx.mock
+def test_client_controls_and_follows_an_import():
+    route = respx.post("http://dev/api/v1/models/import/imp-1/pause").mock(return_value=httpx.Response(200, json={}))
+    respx.get("http://dev/api/v1/models/import/imp-1/events").mock(return_value=httpx.Response(200, text=sse(
+        ("snapshot", {"import_id": "imp-1", "import_status": "converting", "progress": 70}),
+        ("done", {"import_id": "imp-1"}))))
+    client = TiinyClient(Settings("dev", "tok"))
+    client.import_control("imp-1", "pause")
+    assert route.called
+    assert [e.get("progress") for e in client.import_events("imp-1")] == [70, None]

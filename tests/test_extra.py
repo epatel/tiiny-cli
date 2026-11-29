@@ -49,6 +49,11 @@ class FakeClient:
         self.calls.append(("image", extra))
         return b"PNG"
 
+    def image_stream(self, model, prompt, fields, on_step=None):
+        if on_step:
+            on_step(9, 9)
+        return self.image(model, prompt, **fields)
+
     def asr(self, model, path, fields=None):
         self.calls.append(("asr", fields))
         return {"text": "hej"}

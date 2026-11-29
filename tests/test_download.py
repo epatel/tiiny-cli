@@ -50,6 +50,9 @@ class FakeClient:
             raise cli_mod.TiinyError("404")
         return {"devices": [self.chip], "cpu": {"total_percent": 82.9}, "memory": {"usage_percent": 55.3}}
 
+    def tailscale(self):  # a test sets its own answer
+        raise cli_mod.TiinyError("404")
+
     def update_info(self, model_id):
         row = next(d for d in self.installed if d["id"] == model_id)
         return {"need_update": bool(row.get("need_update")), "local_version": row["version_label"],
@@ -153,6 +156,19 @@ def test_status_without_the_hardware_route_has_no_load_line(fake):
     fake.chip = None
     r = run("status")
     assert r.exit_code == 0 and "NPU: 94/100" in r.output and "Load" not in r.output
+
+
+def test_status_shows_tailscale_when_the_device_reports_it(fake):
+    assert "Tailscale" not in run("status").output  # no such route
+    for answer, shown in [
+        ({"status": "ok", "backend_state": "Running", "self": {"online": True}, "ipv4": ["100.64.0.7"]},
+         "RAM 55%\nTailscale: Running, online, 100.64.0.7\n"),
+        ({"status": "ok", "backend_state": "NeedsLogin", "authenticated": False}, "Tailscale: NeedsLogin\n"),
+    ]:
+        fake.tailscale = lambda answer=answer: answer
+        assert shown in run("status").output
+    fake.tailscale = lambda: {"detail": "tailscale not installed"}
+    assert "Tailscale" not in run("status").output
 
 
 def test_an_unknown_model_lists_the_store(fake):

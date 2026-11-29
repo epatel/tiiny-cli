@@ -10,7 +10,7 @@ from tai.config import Settings
 
 MODELS = [
     {"id": "q/Vision", "display_name": "Vision", "type": "Image-Text-to-Text", "npu_usage": 40,
-     "status": "running", "input": "Text,Image", "thinking": {"toggleable": True}},
+     "status": "running", "input": "Text,Image", "thinking": {"toggleable": True, "levels": ["low", "high"]}},
     {"id": "q/Coder", "display_name": "Coder", "type": "Text Generation", "npu_usage": 50,
      "status": "running", "input": "Text"},
 ]
@@ -66,6 +66,20 @@ def test_ask_streams_answer_with_system_and_think(fake):
 def test_ask_think_flag_ignored_for_non_toggleable_model(fake):
     run("ask", "-m", "coder", "--think", "hi")
     assert "chat_template_kwargs" not in fake.requests[0]
+
+
+def test_ask_effort_for_a_model_that_lists_levels(fake):
+    run("ask", "-m", "vision", "--effort", "high", "hi")
+    req = fake.requests[0]
+    assert (req["reasoning_effort"], req["thinking_enabled"]) == ("high", True)
+    assert req["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_ask_effort_refused_when_not_listed(fake):
+    r = CliRunner().invoke(cli_mod.cli, ["ask", "-m", "coder", "--effort", "high", "hi"])
+    assert r.exit_code == 2 and "lists no reasoning effort levels" in r.output and not fake.requests
+    r = CliRunner().invoke(cli_mod.cli, ["ask", "-m", "vision", "--effort", "max", "hi"])
+    assert r.exit_code == 2 and "takes low, high" in r.output
 
 
 def test_ask_reads_stdin_and_inlines_text_files(fake, tmp_path):

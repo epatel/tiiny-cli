@@ -143,3 +143,11 @@ def test_download_streams_progress_and_raises_on_an_error(client):
     respx.post(f"{BASE}/api/v1/models/h/Bad/download/stream").mock(return_value=httpx.Response(200, text=bad, headers=sse))
     with pytest.raises(TiinyError, match="no internet"):
         list(client.download("h/Bad"))
+
+
+@respx.mock
+def test_download_without_room_says_so(client):
+    respx.post(f"{BASE}/api/v1/models/q/Big/download/stream").mock(
+        return_value=httpx.Response(507, json={"detail": "Insufficient storage"}))
+    with pytest.raises(TiinyError, match="Not enough storage on the device for q/Big"):
+        list(client.download("q/Big"))

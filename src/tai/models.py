@@ -50,6 +50,7 @@ class Model:
     params: str = ""  # e.g. "35B", as the catalog gives it
     version: str = ""  # version_label of the installed copy, e.g. "20261013"
     update: bool = False  # need_update: the store has a newer version
+    efforts: list[str] = field(default_factory=list)  # reasoning_effort levels the catalog lists (TiinyOS 1.1.1)
 
     @property
     def task(self) -> str:
@@ -99,7 +100,14 @@ class Model:
             params=_text(d, "params"),
             version=_text(d, "version_label"),
             update=bool(d.get("need_update")),
+            efforts=_efforts(d),
         )
+
+
+def _efforts(d: Mapping) -> list[str]:
+    """Reasoning effort levels: the catalog's ``reasoning_levels``, else ``thinking.levels``."""
+    levels = d.get("reasoning_levels") or (d.get("thinking") or {}).get("levels") or []
+    return [str(x) for x in levels] if isinstance(levels, list) else []
 
 
 def _text(d: Mapping, key: str) -> str:

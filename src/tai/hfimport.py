@@ -14,9 +14,17 @@ The app does it in three steps, and so does tai:
    event, or a progress event whose status is completed (the app's rules since 1.1.1).
 
 The app's own requirements: ``.safetensors`` files, a public license that allows direct download.
+Since 1.1.1 the body may carry ``hf_token`` (gated or private models).
+
+Import jobs (1.1.1): the catalog rows of imports carry ``import_id``, ``import_status`` and
+``import_metadata``; ``POST import/{id}/pause|resume|cancel`` controls one and
+``GET import/{id}/events`` streams its progress again (``tai imports``).
 """
 
 from __future__ import annotations
+
+# The device's import fields, ids and names are plain JSON strings.
+# aihealth: disable=primitive_obsession
 
 import re
 from dataclasses import dataclass
@@ -33,7 +41,8 @@ REASONS = {
     "MODEL_ARCHITECTURE_UNSUPPORTED": "This model's architecture is not supported yet.",
     "IMPORT_INSUFFICIENT_DISK_SPACE": "Not enough disk space on the device.",
     "MODEL_ID_CONFLICT": "A model with this name is already on the device: pick another --name.",
-    "HF_AUTH_FAILED": "Hugging Face refused access: the model must be public with a license that allows download.",
+    "HF_AUTH_FAILED": "Hugging Face refused access: the model must be public with a license that allows download, "
+                      "or give a token that may read it (--hf-token or HF_TOKEN).",
     "HF_MODEL_NOT_FOUND": "No such model on Hugging Face.",
     "HF_NETWORK_UNAVAILABLE": "The device can't reach Hugging Face: check its internet connection.",
     "HF_METADATA_UNAVAILABLE": "The device couldn't read the model's details from Hugging Face.",
@@ -75,6 +84,7 @@ class ImportOptions:
     name: str | None = None
     description: str = ""
     reasoning: bool = False
+    hf_token: str | None = None  # for gated or private models (--hf-token or HF_TOKEN)
 
 
 @dataclass
@@ -171,6 +181,7 @@ class Inspection:
             "display_name": choice.name,
             "model_desc": choice.opts.description,
             "reasoning_enabled": choice.opts.reasoning,
+            "hf_token": choice.opts.hf_token or "",
         }
         return {k: v for k, v in body.items() if v != "" or k in ("model_desc",)}
 
@@ -204,3 +215,46 @@ def _failed(ev: dict) -> bool:
 def event_note(ev: dict) -> str:
     """A short progress note, e.g. 'downloading model' or 'converting'."""
     return first(ev.get("stage_name"), ev.get("stage"), event_status(ev), ev.get("message"))
+
+
+CONTROLS = ("pause", "resume", "cancel")
+
+
+@dataclass(frozen=True)
+class ImportJob:
+    """An import the device knows about, from its catalog row."""
+    id: str
+    name: str
+    status: str
+    stage: str = ""
+    progress: float | None = None
+
+    @classmethod
+    def from_row(cls, row: dict) -> ImportJob | None:
+        meta = row.get("import_metadata") or {}
+        job_id = first(row.get("import_id"), meta.get("import_id"))
+        status = first(row.get("import_status"), meta.get("import_status"), meta.get("status")).lower()
+        if not job_id or not status:
+            return None
+        name = first(row.get("display_name"), meta.get("display_name"), row.get("id"), meta.get("model_id"))
+        stage = first(row.get("stage_name"), meta.get("stage_name"), row.get("import_stage"), meta.get("stage"))
+        progress = row.get("progress") if isinstance(row.get("progress"), (int, float)) else None
+        return cls(job_id, name, status, stage, progress)
+
+    def matches(self, text: str) -> bool:
+        return text in (self.id, self.name) or self.name.lower() == text.lower()
+
+
+def import_jobs(rows: list[dict]) -> list[ImportJob]:
+    """Imports that aren't finished, from the catalog (``including_downloading=true``)."""
+    jobs = (ImportJob.from_row(r) for r in rows)
+    return [j for j in jobs if j is not None and j.status != "completed"]
+
+
+def find_job(jobs: list[ImportJob], text: str) -> ImportJob:
+    """The job with this import id or model name."""
+    found = [j for j in jobs if j.matches(text)]
+    if len(found) != 1:
+        names = ", ".join(f"{j.name} ({j.id})" for j in jobs) or "none"
+        raise ValueError(f"no single import matches {text!r}; imports in progress: {names}")
+    return found[0]

@@ -85,12 +85,15 @@ class ChatOptions:
     system: str | None = None
     think: bool | None = None
     extra: dict = field(default_factory=dict)  # -x fields for the chat request body
+    effort: str | None = None  # reasoning_effort, for models whose catalog lists levels
 
 
 def chat_options(f):
-    """Add -m/--model, -s/--system, --think/--no-think and -x as ``opts: ChatOptions``."""
-    f = bundle("opts", ChatOptions, "model", "system", "think", "extra")(f)
+    """Add -m/--model, -s/--system, --think/--no-think, --effort and -x as ``opts: ChatOptions``."""
+    f = bundle("opts", ChatOptions, "model", "system", "think", "extra", "effort")(f)
     f = extra_option("in the chat request (e.g. temperature=0.2)")(f)
+    f = click.option("--effort", help="Reasoning effort, e.g. low or high (models whose catalog lists levels; "
+                                      "`tai info MODEL` shows them).")(f)
     f = click.option("--think/--no-think", default=None,
                      help="Toggle reasoning on models that support it.")(f)
     f = click.option("-s", "--system", help="System prompt.")(f)

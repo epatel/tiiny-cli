@@ -10,7 +10,7 @@ import random
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -18,7 +18,7 @@ from pathlib import Path
 import click
 import httpx
 from rich.console import Console
-from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 from rich.text import Text
 
@@ -28,7 +28,8 @@ from tai.chat import ChatSession, SessionState, user_message
 from tai.client import TiinyClient, TiinyError
 from tai.config import ConfigError, Env, Settings, data_dir, load_settings
 from tai.db import Store
-from tai.hfimport import HfModel, ImportChoice, ImportOptions, Inspection, event_note
+from tai.hfimport import CONTROLS as IMPORT_CONTROLS
+from tai.hfimport import HfModel, ImportChoice, ImportJob, ImportOptions, Inspection, event_note, find_job
 from tai.info import catalog_row, render, reported, reports_options
 from tai.loader import LoadCancelled, ModelLoader
 from tai.mesh import Mesh3D, MeshOptions
@@ -281,7 +282,7 @@ def status(app: App):
     hardware = _hardware(app.client)
     err.print(f"[dim]{app.client.settings.where}[/]")
     out.print(f"NPU: {npu.get('npu_used')}/{npu.get('npu_total')} used, {npu.get('npu_available')} free")
-    for line in _load_lines(hardware):
+    for line in _load_lines(hardware) + _tailscale_lines(app.client):
         out.print(line)
     for m in npu.get("models", []):
         out.print(f"  [green]●[/] {m['model_id']}  {m['npu_usage']}%  [dim]{m['status']}[/]")
@@ -309,6 +310,30 @@ def usage(app: App, weeks_ago, as_json):
         return
     out.print(usage_mod.table(found, out.width))
     out.print(f"[dim]Week of {start.isoformat()}, in tokens[/]")
+
+
+def _tailscale_lines(client: TiinyClient) -> list[str]:
+    """'Tailscale: Running, online, 100.101.102.103', or nothing when the device doesn't report it."""
+    try:
+        d = client.tailscale()
+    except (TiinyError, httpx.HTTPError):
+        return []
+    return [line] if (line := tailscale_line(d)) else []
+
+
+def tailscale_line(d: dict) -> str | None:
+    """The status line for ``/api/v1/sys/tailscale``; None for an error or no ``backend_state``."""
+    if _reports_failure(d) or not d.get("backend_state"):
+        return None
+    online = {True: "online", False: "offline"}.get((d.get("self") or {}).get("online"), "")
+    ips = d.get("ipv4") or []
+    parts = [str(d["backend_state"]), online, ", ".join(ips) if isinstance(ips, list) else str(ips)]
+    return "Tailscale: " + ", ".join(p for p in parts if p)
+
+
+def _reports_failure(d: dict) -> bool:
+    """A device answer that says it failed (the TiinyOS app's test)."""
+    return bool(d.get("detail") or d.get("error")) or d.get("success") is False or d.get("status", "ok") != "ok"
 
 
 def _hardware(client: TiinyClient) -> dict:
@@ -514,14 +539,17 @@ def rm(app: App, model):
 @click.option("--description", default="", help="A description shown with the model.")
 @click.option("--reasoning/--no-reasoning", default=False, show_default=True,
               help="Whether it is a reasoning (thinking) model.")
+@click.option("--hf-token", envvar="HF_TOKEN", help="A Hugging Face token for gated or private models "
+              "(default: $HF_TOKEN). It is sent to the device, which does the download.")
 @click.option("--check", is_flag=True, help="Only ask the device whether it can import MODEL.")
-@bundle("opts", ImportOptions, "name", "description", "reasoning")
+@bundle("opts", ImportOptions, "name", "description", "reasoning", "hf_token")
 @pass_app
 def import_cmd(app: App, model, check, opts: ImportOptions):
     """Import MODEL from Hugging Face to the device (org/name or its URL; no MODEL: list the converters).
 
     The device downloads and converts it, which can take a long time. It needs .safetensors files
-    and a public license that allows download. Ctrl+C stops watching; `tai status` shows it."""
+    and a license that allows download (a token for gated models). Ctrl+C stops watching; the
+    import goes on, and `tai imports` shows it."""
     if not model:
         _toolkits_table(app.client.import_toolkits())
         return
@@ -557,11 +585,67 @@ def _must_be_importable(inspection: Inspection) -> None:
 
 
 def _watch_import(app: App, choice: ImportChoice, inspection: Inspection) -> None:
-    with Progress(TextColumn(f"[bold]Importing {choice.name}"), BarColumn(), TextColumn("{task.percentage:>3.0f}%"),
+    _show_import_progress(choice.name, app.client.import_model(inspection.request(choice)))
+
+
+def _show_import_progress(name: str, events: Iterator[dict]) -> None:
+    with Progress(TextColumn(f"[bold]Importing {name}"), BarColumn(), TextColumn("{task.percentage:>3.0f}%"),
                   TextColumn("[dim]{task.fields[msg]}"), TimeElapsedColumn(), console=err, transient=True) as prog:
         tid = prog.add_task("import", total=100, msg="")
-        for ev in app.client.import_model(inspection.request(choice)):
+        for ev in events:
             prog.update(tid, completed=float(ev.get("progress") or 0), msg=event_note(ev))
+
+
+@cli.group(invoke_without_command=True)
+@click.pass_context
+def imports(ctx):
+    """List the imports the device hasn't finished (running, paused or failed).
+
+    `tai imports pause|resume|cancel|follow JOB` acts on one (JOB: its name or import id)."""
+    if ctx.invoked_subcommand:
+        return
+    jobs = ctx.obj.client.import_jobs()
+    if not jobs:
+        out.print("[dim]No imports in progress.[/]")
+        return
+    t = Table(box=None, header_style="bold")
+    for col in ("Name", "Status", "Stage", "Progress", "Import ID"):
+        t.add_column(col)
+    for j in jobs:
+        t.add_row(j.name, j.status, j.stage, "" if j.progress is None else f"{j.progress:.0f}%", j.id)
+    out.print(t)
+
+
+def _job(app: App, text: str) -> ImportJob:
+    try:
+        return find_job(app.client.import_jobs(), text)
+    except ValueError as e:
+        raise click.BadParameter(str(e), param_hint="JOB") from None
+
+
+def _import_control(action: str):
+    @imports.command(action, help=f"{action.capitalize()} the import JOB (its name or import id).")
+    @click.argument("job")
+    @pass_app
+    def command(app: App, job):
+        j = _job(app, job)
+        app.client.import_control(j.id, action)
+        out.print(f"{action.capitalize()} requested for {j.name} ({j.id})")
+    return command
+
+
+for _action in IMPORT_CONTROLS:
+    _import_control(_action)
+
+
+@imports.command("follow")
+@click.argument("job")
+@pass_app
+def imports_follow(app: App, job):
+    """Watch the import JOB again (after Ctrl+C or a dropped connection)."""
+    j = _job(app, job)
+    _show_import_progress(j.name, app.client.import_events(j.id))
+    out.print(f"[green]Imported {j.name}[/]")
 
 
 def _toolkits_table(toolkits: list[dict]) -> None:
@@ -664,6 +748,23 @@ def _chat_request(app: App, model: Model, messages: list[dict], think: bool | No
     return ChatRequest(model, messages, _think_extra(app, model, think))
 
 
+def _effort_extra(model: Model, effort: str | None) -> dict:
+    """``reasoning_effort`` (and thinking on, as the TiinyOS app sends it) for a model whose catalog lists
+    levels. The device ignored the field on the models tested in 2026-11, so other models refuse it."""
+    if effort is None:
+        return {}
+    if not model.efforts:
+        raise click.BadParameter(f"{model.name} lists no reasoning effort levels.", param_hint="--effort")
+    if effort not in model.efforts:
+        raise click.BadParameter(f"{model.name} takes {', '.join(model.efforts)}.", param_hint="--effort")
+    return {"reasoning_effort": effort, "thinking_enabled": True}
+
+
+def _think_for(opts: ChatOptions) -> bool | None:
+    """--think/--no-think; --effort alone turns thinking on."""
+    return True if opts.effort and opts.think is None else opts.think
+
+
 def _think_extra(app: App, model: Model, think: bool | None, settings: tuple[str, ...] = ("think",)) -> dict:
     """The request field that turns thinking on or off: ``think`` if given (a flag), else the
     first of ``settings`` that is set; nothing (the model's default) if none is."""
@@ -736,7 +837,8 @@ def ask(app: App, question: Question, opts: ChatOptions, output: AskOutput):
     images, text = _split_files(m, question.files, _read_prompt(question.prompt))
     app.ensure_loaded(m)
     messages = _system(opts) + [user_message(text, images)]
-    req = _chat_request(app, m, messages, opts.think).with_extra(opts.extra)
+    effort = _effort_extra(m, opts.effort)
+    req = _chat_request(app, m, messages, _think_for(opts)).with_extra(merge(effort, opts.extra))
     if output.as_json:
         out.print_json(json.dumps(app.client.chat(m.id, req.messages, **req.extra)))
     else:
@@ -782,13 +884,15 @@ def chat(app: App, opts: ChatOptions, session: SessionRef):
         pass
     app.unsaved(session)
     state = _resume_session(app, session.resume, opts) if session.resuming else _new_session(app, opts, session.name)
-    state.think = opts.think
+    _effort_extra(state.model, opts.effort)  # refuse a level the model doesn't list before the chat starts
+    state.think = _think_for(opts)
     state.show_thinking = app.store.get_setting("show_thinking") != "off"
     app.ensure_loaded(state.model)
     err.print(f"[bold]{state.model.name}[/] [dim]session {state.sid} — /help for commands, Ctrl-D to exit[/]")
 
     def reply(m: Model, convo: list[dict], think: bool | None) -> str:
-        req = _chat_request(app, m, convo, think).with_extra(opts.extra)
+        effort = _effort_extra(m, opts.effort) if m.efforts else {}  # a model picked later may list none
+        req = _chat_request(app, m, convo, think).with_extra(merge(effort, opts.extra))
         return _stream_reply(app, req, show_thinking=state.show_thinking)
 
     ChatSession(app, state, err, reply).run()
@@ -1016,9 +1120,21 @@ def image(app: App, req: Prompt, saved: SavedFile, opts: ImageOptions):
                   "Pick an editing model with -m.")
     app.ensure_loaded(m)
     seed = _seed(opts.seed)
-    with err.status(f"Generating with {m.name}…"):
-        data = app.client.image(m.id, req.text, **opts.request(seed))
+    if opts.images:
+        with err.status(f"Generating with {m.name}…"):
+            data = app.client.image(m.id, req.text, **opts.request(seed))
+    else:
+        data = _generate_with_steps(app, m, req.text, opts.request(seed))
     _save(saved, data, f"seed {seed}")
+
+
+def _generate_with_steps(app: App, m: Model, prompt: str, fields: dict) -> bytes:
+    """Text-to-image with a step bar (the device's stream route; a spinner-like bar without it)."""
+    with Progress(TextColumn(f"[bold]Generating with {m.name}"), BarColumn(), MofNCompleteColumn(),
+                  TimeElapsedColumn(), console=err, transient=True) as prog:
+        tid = prog.add_task("image", total=None)
+        return app.client.image_stream(m.id, prompt, fields, lambda step, total: prog.update(
+            tid, completed=step, total=total))
 
 
 def _seed(given: int | None) -> int:

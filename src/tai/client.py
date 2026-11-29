@@ -23,16 +23,19 @@ from typing import Any
 
 import httpx
 
-from tai import hfimport
+from tai import hfimport, imagegen
 from tai.config import Settings
 
 
 LAUNCH_IDLE_TIMEOUT = 180.0  # seconds without a progress event before a load counts as failed
 DOWNLOAD_IDLE_TIMEOUT = 300.0  # the same for a download (it reports about once a second)
+STORAGE_FULL = 507  # HTTP Insufficient Storage: a download the device has no room for
 
 
 class TiinyError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status  # the HTTP status when the device answered with an error
 
 
 def _launch_event(event: str, data: str) -> dict:
@@ -67,7 +70,7 @@ def _err(r: httpx.Response) -> TiinyError:
             msg = e
         else:
             msg = body.get("message") or body.get("detail") or body
-    return TiinyError(f"HTTP {r.status_code} {r.request.method} {r.request.url.path}: {msg}")
+    return TiinyError(f"HTTP {r.status_code} {r.request.method} {r.request.url.path}: {msg}", r.status_code)
 
 
 # Seconds without any data before a chat stream counts as dead. The device has dropped a stream while
@@ -172,6 +175,11 @@ class TiinyClient:
         except httpx.ReadTimeout as e:
             raise TiinyError(f"No progress from the device for {DOWNLOAD_IDLE_TIMEOUT:.0f}s while downloading "
                              f"{model_id}. Check `tai models`; the device may still be downloading.") from e
+        except TiinyError as e:
+            if e.status == STORAGE_FULL:  # TiinyOS 1.1.1 answers this before starting
+                raise TiinyError(f"Not enough storage on the device for {model_id}: free some with `tai rm MODEL`.",
+                                 e.status) from e
+            raise
 
     def import_toolkits(self) -> list[dict]:
         """The converters the device can import Hugging Face models with (``display_name``/``id``,
@@ -187,9 +195,25 @@ class TiinyClient:
 
     def import_model(self, request: dict) -> Iterator[dict]:
         """Start an import (``Inspection.request``) and follow it: yields progress events until done."""
+        return self._follow_import("POST", "/api/v1/models/import", json=request)
+
+    def import_events(self, job_id: str) -> Iterator[dict]:
+        """Follow an import that is already running (``tai imports follow``)."""
+        return self._follow_import("GET", f"/api/v1/models/import/{job_id}/events")
+
+    def import_jobs(self) -> list[hfimport.ImportJob]:
+        """Imports the device hasn't finished (failed and paused ones included)."""
+        rows = self._json("GET", "/api/v1/models/", params={"including_downloading": "true"})["data"]
+        return hfimport.import_jobs(rows)
+
+    def import_control(self, job_id: str, action: str) -> dict:
+        """``pause``, ``resume`` or ``cancel`` an import."""
+        return self._json("POST", f"/api/v1/models/import/{job_id}/{action}")
+
+    def _follow_import(self, method: str, path: str, **kw) -> Iterator[dict]:
         timeout = httpx.Timeout(30.0, connect=CONNECT_TIMEOUT, read=DOWNLOAD_IDLE_TIMEOUT)
         try:
-            for event, data in self._sse("POST", "/api/v1/models/import", json=request, timeout=timeout):
+            for event, data in self._sse(method, path, timeout=timeout, **kw):
                 ev = _launch_event(event, data)
                 state = hfimport.event_state(event, ev)
                 if state == "error":
@@ -199,9 +223,9 @@ class TiinyClient:
                     return
         except httpx.ReadTimeout as e:
             raise TiinyError(f"No progress from the device for {DOWNLOAD_IDLE_TIMEOUT:.0f}s while importing. "
-                             "Check `tai status`; the device may still be working on it.") from e
+                             "Check `tai imports`; the device may still be working on it.") from e
         raise TiinyError("The device closed the import before saying it was done. "
-                         "Check `tai models`; it may still be working on it.")
+                         "Check `tai imports`; `tai imports follow NAME` watches it again.")
 
     def downloading(self) -> list[dict]:
         """Catalog rows of models the device is downloading right now (``progress`` in %)."""
@@ -257,6 +281,11 @@ class TiinyClient:
     def storage(self) -> dict:
         return self._json("GET", "/api/v1/sys/storage")
 
+    def tailscale(self) -> dict:
+        """Tailscale on the device (TiinyOS 1.1.1, not yet run live): ``status``, ``backend_state``
+        (e.g. Running, NeedsLogin), ``authenticated``, ``self.online``, ``ipv4``/``ipv6``."""
+        return self._json("GET", "/api/v1/sys/tailscale", timeout=5.0)
+
     def reboot(self) -> dict:
         return self._json("POST", "/api/v1/sys/reboot/")
 
@@ -294,6 +323,20 @@ class TiinyClient:
         body = {"model": model, "prompt": prompt, "size": size, "n": 1, **extra}
         d = self._json("POST", "/v1/images/generations", json=body)
         return base64.b64decode(d["data"][0]["b64_json"])
+
+    def image_stream(self, model: str, prompt: str, fields: dict, on_step: imagegen.OnStep | None = None) -> bytes:
+        """Text-to-image with step progress (``imagegen``); ``fields`` as for ``image`` (size, seed, …).
+        Falls back to ``image`` when the device doesn't take the stream route or its body."""
+        timeout = httpx.Timeout(30.0, connect=CONNECT_TIMEOUT, read=STREAM_IDLE)
+        try:
+            frames = self._sse("POST", imagegen.PATH, json=imagegen.body(model, prompt, fields), timeout=timeout)
+            return imagegen.decode(frames, on_step)
+        except imagegen.StreamError as e:
+            raise TiinyError(f"image generation failed: {e}") from e
+        except TiinyError as e:
+            if e.status not in imagegen.FALLBACK:
+                raise
+        return self.image(model, prompt, **fields)
 
     def tts(self, model: str, text: str, config: dict | None = None) -> tuple[bytes, dict]:
         """Returns (wav bytes, metadata). Uses the native /v1/synthesize route:
