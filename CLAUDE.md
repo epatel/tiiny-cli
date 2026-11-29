@@ -44,6 +44,7 @@ Enforced by hooks (`.claude/settings.json`): `pip install` outside `.venv/bin/` 
 - [tiiny-api-notes](cards/tiiny-api-notes.md) — a device feature tai doesn't use yet (vault/kb, OCR, rerank, video, Jev classification, image editing), image seed/steps/sizes or TRELLIS stage params (from Tiiny Studio's code), odd device behaviour (502 after a restart, 504 after ~10 min, `xh2a backend fail`), or privacy of chats on the device
 - [tiinyos-app](cards/tiinyos-app.md) — finding how the device does something neither `/openapi.json` nor the official CLI shows (the TiinyOS desktop app's code: how to search it, the routes found there), or device routes tai doesn't use yet (services, storage, NPU temperature/power, model import, usage statistics)
 - [serve](cards/serve.md) — `tai serve`, client mode (`--url`/`TAI_URL` + `TAI_API_KEY`), nginx prefix, forwarding/streaming/auth
+- [tailscale](cards/tailscale.md) — Tailscale on the device (`NeedsLogin`, no known way to sign it in), the `Tailscale:` line in `tai status`, reaching the device from outside the LAN, or `tai serve` as the alternative
 - [npu-swapping](cards/npu-swapping.md) — anything about loading/unloading models (`src/tai/loader.py`), NPU budget, "Cannot allocate memory", or which model is picked by default
 
 ### Decisions

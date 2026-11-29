@@ -38,11 +38,16 @@ def fake_device(seen: list) -> web.Application:
     async def handler(request: web.Request) -> web.StreamResponse:
         body = await request.read()
         seen.append({"method": request.method, "path": request.path, "query": request.query_string,
-                     "auth": request.headers.get("Authorization"), "body": body})
+                     "auth": request.headers.get("Authorization"), "host": request.headers.get("Host"),
+                     "x-api-key": request.headers.get("x-api-key"), "body": body})
         if request.path == "/v1/chat/completions":
             return await sse(request, chat)
         if request.path == "/v1/slow":  # a long stream the client abandons
             return await sse(request, [str(i) for i in range(20)], delay=0.05)
+        if request.path == "/v1/messages" and request.headers.get("Host") == "anthropic.api.tiiny":
+            return web.json_response({"type": "message", "content": [{"type": "text", "text": "hi"}]})
+        if request.path == "/api/tags" and request.headers.get("Host") == "ollama.api.tiiny":
+            return web.json_response({"models": [{"name": "q/Coder"}]})
         if request.path == "/api/v1/models/":
             return web.json_response({"data": [{"id": "q/Coder"}]})
         return web.json_response({"error": {"message": "nope"}}, status=404)
@@ -150,14 +155,49 @@ def test_a_client_hanging_up_mid_stream_is_not_a_device_error(stack):
     assert not any("unreachable" in line for line in logs)
 
 
-def test_device_path_ignores_whatever_prefix_nginx_leaves():
-    from tai.serve import device_path
+def test_device_route_ignores_whatever_prefix_nginx_leaves():
+    from tai.serve import Route, device_route
 
-    assert device_path("/v1/models") == "/v1/models"
-    assert device_path("/tai/v1/models") == "/v1/models"
-    assert device_path("/a/b/api/v1/models/running") == "/api/v1/models/running"
-    assert device_path("/tai/healthz") == device_path("/healthz") == "/healthz"
-    assert device_path("/kb/sources") is None and device_path("/") is None
+    assert device_route("/v1/models") == Route("/v1/models")
+    assert device_route("/tai/v1/models") == Route("/v1/models")
+    assert device_route("/a/b/api/v1/models/running") == Route("/api/v1/models/running")
+    assert device_route("/tai/healthz") == device_route("/healthz") == Route("/healthz")
+    assert device_route("/kb/sources") is None and device_route("/") is None
+
+
+def test_gateway_routes_go_to_their_host_without_the_prefix():
+    from tai.serve import Route, device_route
+
+    messages = device_route("/tai/anthropic/v1/messages")
+    assert messages == Route("/v1/messages", "anthropic.api.tiiny")
+    assert messages.shown == "/anthropic/v1/messages"
+    assert device_route("/ollama/api/chat") == Route("/api/chat", "ollama.api.tiiny")
+    # the earliest marker wins: a model id that contains "ollama/" stays a device route
+    assert device_route("/api/v1/models/x/ollama/start") == Route("/api/v1/models/x/ollama/start")
+
+
+def test_anthropic_clients_send_the_key_as_x_api_key(stack):
+    import httpx
+
+    url, seen, logs = stack
+    r = httpx.post(url + "/tai/anthropic/v1/messages", headers={"x-api-key": API_KEY},
+                   json={"model": "default", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+    assert r.json()["content"][0]["text"] == "hi"
+    got = seen[0]
+    assert (got["path"], got["host"]) == ("/v1/messages", "anthropic.api.tiiny")
+    assert got["auth"] == f"Bearer {DEVICE_KEY}" and got["x-api-key"] is None  # the client key stays here
+    assert httpx.post(url + "/anthropic/v1/messages", headers={"x-api-key": "wrong"}).status_code == 401
+    assert len(seen) == 1
+
+
+def test_ollama_clients_reach_the_ollama_gateway(stack):
+    import httpx
+
+    url, seen, _ = stack
+    r = httpx.get(url + "/ollama/api/tags", headers={"Authorization": f"Bearer {API_KEY}"})
+    assert r.json() == {"models": [{"name": "q/Coder"}]}
+    assert (seen[0]["path"], seen[0]["host"]) == ("/api/tags", "ollama.api.tiiny")
+    assert httpx.get(url + "/ollama/api/tags").status_code == 401  # no key, no device
 
 
 def test_device_errors_come_back_unchanged(stack):
@@ -187,4 +227,4 @@ def test_version_shows_the_server_in_client_mode(stack, monkeypatch):
     out = CliRunner().invoke(cli_mod.cli, ["--url", url, "--version"]).output
     assert out.splitlines()[0].endswith("build 47 (c4251a7)")
     assert out.splitlines()[1].startswith("server: tai serve version ") and url in out
-    assert serve_mod.device_path("/tai/_tai/version") == serve_mod.VERSION_PATH
+    assert serve_mod.device_route("/tai/_tai/version").path == serve_mod.VERSION_PATH

@@ -227,7 +227,7 @@ Each phase sees only the work folder and the handoffs, never the earlier convers
 
 <img src="tai-serve.jpg" width="600" alt="Laptop → cloud → server running tai serve → Tiiny">
 
-One machine near the Tiiny runs the server; other machines use `tai` as usual through it.
+One machine near the Tiiny runs the server; other machines use `tai` as usual through it. It is an alternative to Tailscale for reaching the device away from home: no VPN on the clients, and the device key stays on the server.
 
 ```sh
 tai serve --new-key                          # once: make a key
@@ -235,7 +235,9 @@ TAI_API_KEY=… tai serve --port 8798          # on the server (or TAI_SERVE_POR
 TAI_URL=https://host/tai TAI_API_KEY=… tai chat    # anywhere else (or --url; put both in ~/.config/tai/.env)
 ```
 
-The server forwards the device API after checking the key, and never shares the device key. It listens on 127.0.0.1. Point nginx at it, e.g. `location /tai/ { proxy_pass http://127.0.0.1:8798; }`; the server ignores the `/tai` prefix by itself. Turn off buffering and raise timeouts for streaming and long jobs. See `cards/serve.md` for the snippet. Sessions and settings stay on each client. Because the server only forwards, a newer client normally works through an older server; `tai --version` on a client also shows the server's build.
+The server forwards the device API after checking the key, and never shares the device key. It listens on 127.0.0.1. Point nginx at it, e.g. `location /tai/ { proxy_pass http://127.0.0.1:8798; }`; the server ignores the `/tai` prefix by itself. Turn off buffering and raise timeouts for streaming and long jobs. See `cards/serve.md` for the snippet. Sessions and settings stay on each client.
+
+The server also opens the device's Anthropic and Ollama compatible APIs to other tools, which can't reach them at the device's IP (the device picks them by host name). Use `TAI_URL/anthropic` as an Anthropic client's base URL (the key as its API key) and `TAI_URL/ollama` as an Ollama host, with `Authorization: Bearer <TAI_API_KEY>`. Load a chat model first; model `default` uses whichever is loaded. Because the server only forwards, a newer client normally works through an older server; `tai --version` on a client also shows the server's build.
 
 ## Development
 
