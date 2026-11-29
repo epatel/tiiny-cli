@@ -1,6 +1,7 @@
 [![CI](https://github.com/epatel/tiiny-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/epatel/tiiny-cli/actions/workflows/ci.yml)
 [![Audit](https://github.com/epatel/tiiny-cli/actions/workflows/audit.yml/badge.svg)](https://github.com/epatel/tiiny-cli/actions/workflows/audit.yml)
 [![Release](https://img.shields.io/github/v/release/epatel/tiiny-cli)](https://github.com/epatel/tiiny-cli/releases/latest)
+[![Code health](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/epatel/tiiny-cli/badges/aihealth.json)](https://github.com/epatel/ai-health)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/epatel/tiiny-cli/badge)](https://scorecard.dev/viewer/?uri=github.com/epatel/tiiny-cli)
 
 <a href="https://claude.ai"><img src="made-with-claude.png" height="32" alt="Made with Claude"></a>
