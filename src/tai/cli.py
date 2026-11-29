@@ -27,6 +27,7 @@ from tai import usage as usage_mod
 from tai.chat import ChatSession, SessionState, user_message
 from tai.client import TiinyClient, TiinyError
 from tai.config import ConfigError, Env, Settings, data_dir, load_settings
+from tai.keys_cli import keys_group
 from tai.db import Store
 from tai.hfimport import CONTROLS as IMPORT_CONTROLS
 from tai.hfimport import HfModel, ImportChoice, ImportJob, ImportOptions, Inspection, event_note, find_job
@@ -961,13 +962,14 @@ def serve(app: App, port, new_key):
     """Let other machines use the device through this one.
 
     Listens on 127.0.0.1; nginx gives it its external URL (e.g. https://host/tai).
-    Checks `Authorization: Bearer <TAI_API_KEY>` and forwards the device routes tai
-    uses. Clients set TAI_URL to the external URL and the same TAI_API_KEY. This
-    machine needs the usual device settings; TAI_URL is ignored here."""
+    Checks `Authorization: Bearer <key>` and forwards the device routes tai uses. A key
+    is TAI_API_KEY (never expires) or one made with `tai keys add NAME`. Clients set
+    TAI_URL to the external URL and TAI_API_KEY to their key. This machine needs the
+    usual device settings; TAI_URL is ignored here."""
     import secrets
 
     from tai import serve as server
-    from tai.config import api_key
+    from tai.apikeys import KeyRing
 
     if new_key:
         click.echo(secrets.token_urlsafe(32))
@@ -975,8 +977,14 @@ def serve(app: App, port, new_key):
     port = port or Env().first("TAI_SERVE_PORT") or 8765
     if not str(port).isdigit():
         raise click.BadParameter(f"must be a number, not {port!r}", param_hint="TAI_SERVE_PORT")
-    cfg = server.ServeConfig(app.device_settings(), api_key())
+    keys, master = KeyRing(app.store.conn), Env().first("TAI_API_KEY")
+    if not master and not keys.all():
+        raise ConfigError("No API keys: make one with `tai keys add NAME` (or set TAI_API_KEY).")
+    cfg = server.ServeConfig(app.device_settings(), master, keys)
     server.run(cfg, int(port), log=lambda line: err.print(line, highlight=False, markup=False))
+
+
+cli.add_command(keys_group)
 
 
 @cli.command("mcp")

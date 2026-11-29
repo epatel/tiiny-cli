@@ -1,8 +1,8 @@
 """`tai serve`: let other machines use the device through this one.
 
 The server forwards the device routes tai uses (``/v1/*`` and ``/api/v1/*``) to
-the device. It checks the caller's ``Authorization: Bearer <TAI_API_KEY>`` and
-sends the device key instead, so clients never see the device key. Responses
+the device. It checks the caller's ``Authorization: Bearer <key>`` (TAI_API_KEY, or a
+named key from ``tai keys``, which may expire) and sends the device key instead, so clients never see the device key. Responses
 are streamed through unchanged (SSE chat, load progress, large GLB downloads),
 so a client is just a ``TiinyClient`` with a different base URL and key.
 
@@ -29,6 +29,7 @@ from dataclasses import dataclass
 import aiohttp
 from aiohttp import web
 
+from tai.apikeys import Check, KeyRing
 from tai.config import Settings
 
 FORWARDED_PREFIXES = ("/api/v1/", "/v1/")
@@ -44,17 +45,23 @@ Log = Callable[[str], None]
 @dataclass(frozen=True)
 class ServeConfig:
     device: Settings  # direct device settings (address + device key)
-    api_key: str  # what clients must send
+    api_key: str | None  # TAI_API_KEY: never expires; None when only named keys are used
+    keys: KeyRing | None = None  # named keys (`tai keys`), looked up per request
 
 
 def _error(status: int, message: str) -> web.Response:
     return web.json_response({"error": {"message": message}}, status=status)
 
 
-def _authorized(request: web.Request, key: str) -> bool:
+def _caller(request: web.Request, cfg: ServeConfig) -> Check:
+    """Whose key the request carries (Bearer, or ``x-api-key`` as the Anthropic SDK sends it)."""
     bearer = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
     given = bearer or request.headers.get("x-api-key", "").strip()
-    return bool(given) and hmac.compare_digest(given.encode(), key.encode())
+    if not given:
+        return Check(None, "Missing API key.")
+    if cfg.api_key and hmac.compare_digest(given.encode(), cfg.api_key.encode()):
+        return Check("TAI_API_KEY")
+    return cfg.keys.check(given) if cfg.keys else Check(None, "Missing or wrong API key.")
 
 
 VERSION_PATH = "/_tai/version"  # the server's own version (needs the key); never a device route
@@ -113,8 +120,9 @@ def make_app(cfg: ServeConfig, log: Log = lambda line: print(line, file=sys.stde
         path = route.path if route else None
         if path == "/healthz":
             return web.json_response({"ok": True})
-        if not _authorized(request, cfg.api_key):
-            return _error(401, "Missing or wrong API key (TAI_API_KEY).")
+        caller = _caller(request, cfg)
+        if caller.name is None:
+            return _error(401, caller.problem)
         if path == VERSION_PATH:
             return web.json_response(about)
         if route is None:
@@ -123,9 +131,9 @@ def make_app(cfg: ServeConfig, log: Log = lambda line: print(line, file=sys.stde
         try:
             resp = await _forward(request, route, device_auth)
         except aiohttp.ClientError as e:
-            log(f"{request.method} {route.shown} -> device unreachable: {e}")
+            log(f"{request.method} {route.shown} -> device unreachable: {e} [{caller.name}]")
             return _error(502, f"tai serve can't reach the device at {cfg.device.device}: {e}")
-        log(f"{request.method} {route.shown} {resp.status} {time.monotonic() - started:.1f}s")
+        log(f"{request.method} {route.shown} {resp.status} {time.monotonic() - started:.1f}s [{caller.name}]")
         return resp
 
     async def _forward(request: web.Request, route: Route, auth: dict) -> web.StreamResponse:

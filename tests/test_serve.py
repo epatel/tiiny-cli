@@ -12,6 +12,8 @@ from aiohttp import web
 
 from tai.client import TiinyClient, TiinyError
 from tai.config import Settings
+from tai.apikeys import Expiry, KeyRing
+from tai.db import Store
 from tai.serve import ServeConfig, make_app
 
 DEVICE_KEY, API_KEY = "device-secret", "client-key"
@@ -58,12 +60,17 @@ def fake_device(seen: list) -> web.Application:
 
 
 @pytest.fixture
-def stack():
-    """(server URL, requests the device saw, server log lines)."""
+def ring():
+    return KeyRing(Store(":memory:").conn)
+
+
+@pytest.fixture
+def stack(ring):
+    """(server URL, requests the device saw, server log lines); named keys from ``ring``."""
     seen, logs = [], []
     loop = asyncio.new_event_loop()
     dport, sport = free_port(), free_port()
-    cfg = ServeConfig(Settings(f"127.0.0.1:{dport}", DEVICE_KEY), API_KEY)
+    cfg = ServeConfig(Settings(f"127.0.0.1:{dport}", DEVICE_KEY), API_KEY, ring)
     runners = []
 
     async def start():
@@ -228,3 +235,19 @@ def test_version_shows_the_server_in_client_mode(stack, monkeypatch):
     assert out.splitlines()[0].endswith("build 47 (c4251a7)")
     assert out.splitlines()[1].startswith("server: tai serve version ") and url in out
     assert serve_mod.device_route("/tai/_tai/version").path == serve_mod.VERSION_PATH
+
+
+def test_named_keys_work_until_they_expire_or_are_removed(stack, ring):
+    url, seen, logs = stack
+    key, old = ring.add("phone", Expiry()), ring.add("old", Expiry(time.time() - 1))
+    assert client(url, key).models() == [{"id": "q/Coder"}]
+    assert seen[-1]["auth"] == f"Bearer {DEVICE_KEY}"  # the named key never reaches the device
+    with pytest.raises(TiinyError, match="401.*'old' has expired"):
+        client(url, old).models()
+    ring.remove("phone")  # no restart needed
+    with pytest.raises(TiinyError, match="401"):
+        client(url, key).models()
+    deadline = time.monotonic() + 2
+    while not any("[phone]" in line for line in logs) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert any("200" in line and "[phone]" in line for line in logs)

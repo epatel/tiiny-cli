@@ -54,6 +54,17 @@ MIGRATIONS = [
     );
     CREATE INDEX prompt_history_cwd ON prompt_history(cwd, id)
     """,
+    # 5: API keys for `tai serve` (only a SHA-256 of each key; expires_at NULL = never)
+    """
+    CREATE TABLE api_key (
+        id INTEGER PRIMARY KEY,
+        name TEXT UNIQUE NOT NULL,
+        digest TEXT UNIQUE NOT NULL,
+        created_at REAL NOT NULL,
+        expires_at REAL,
+        last_used_at REAL
+    )
+    """,
 ]
 
 PROMPT_HISTORY_LIMIT = 500  # prompts loaded into `tai agent`'s Up/Down history

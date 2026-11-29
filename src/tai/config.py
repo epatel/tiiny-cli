@@ -104,7 +104,7 @@ def api_key(env: Env | None = None) -> str:
     """The key a client sends to `tai serve`, and the one `tai serve` requires."""
     key = (env or Env()).first("TAI_API_KEY")
     if not key:
-        raise ConfigError("No TAI_API_KEY. Make one with `tai serve --new-key` and set it on the server and the client.")
+        raise ConfigError("No TAI_API_KEY. Make one on the server with `tai keys add NAME` and set it here.")
     return key
 
 
