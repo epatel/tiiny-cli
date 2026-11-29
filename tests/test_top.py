@@ -1,6 +1,6 @@
 """tai top: parsing the device's answers, the drawing (Unicode and ASCII), polling and keys (no curses, no device)."""
 
-from tai.top import ASCII, Box, Poller, Readings, View, bar, graph, handle_key, parse, render
+from tai.top import ASCII, UNICODE, Box, Poller, Readings, Sample, View, _meters, bar, graph, handle_key, parse, render
 
 STATUS = {"cpu": {"total_percent": 14.7, "per_core_percent": [100.0, 40.9, 0.0, 35.0]},
           "memory": {"used_bytes": 14772576256, "total_bytes": 33342308352, "usage_percent": 44.31},
@@ -137,7 +137,14 @@ def test_poller_samples_without_sys_status():
     assert p.error == "" and (s.cpu, s.mem, s.gpu, s.disk, s.budget) == (11.4, 15.8, None, 25.0, 52)
     assert fake.storage_reads == 1  # once a minute
     text = "\n".join(render(p.view("x"), Box(80, 30)))
-    assert "15.8%" in text and "GPU" in text and "not reported" in text and "0 B / 0 B" not in text
+    assert "15.8%" in text and "0 B / 0 B" not in text
+    assert "GPU" not in text and "not reported" not in text  # unreported figures get no empty bar
+
+
+def test_meters_leave_out_npu_memory_the_device_does_not_report():
+    s = Sample(0.0, 5.0, [], 10.0, 0, 0, None, 0.0, 0, 0, 1, 2, 30)
+    text = "\n".join(_meters(s, Box(80, 30), UNICODE))
+    assert "NPU mem" not in text and "GPU" not in text and "Memory" in text and "Disk" in text
 
 
 def test_keys():

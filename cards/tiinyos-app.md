@@ -52,7 +52,7 @@ New in 1.1.1 (from the code only, 2026-11-29, device off; none tried live). tai 
 
 Seen live on the device after its 2026-11-28 update (2026-11-29):
 - `GET /api/v1/sys/status` is gone (404). `tai top` needed it for every sample; now it is optional there, and CPU/RAM come from `/api/v1/npu/status`, the disk from `/api/v1/sys/storage` (once a minute).
-- `/api/v1/npu/status` answers `hm_smi_available: false, devices: []`: no NPU load, NPU memory, temperature or power, only `cpu.total_percent` and `memory.usage_percent` (the app then shows NPU 0%). `tai top` shows NPU memory and GPU as "not reported".
+- `/api/v1/npu/status` answers `hm_smi_available: false, devices: []`: no NPU load, NPU memory, temperature or power, only `cpu.total_percent` and `memory.usage_percent` (the app then shows NPU 0%). `tai top` leaves out the NPU memory and GPU lines when they are not reported (GPU came only from the removed `/sys/status`). The app has no GPU gauge (Dashboard: NPU, SoC, RAM); it reads NPU load also from the WebSocket `/api/v1/models/npu/status/ws` (and from `devices` nested under `data`/`status`/`result`), not yet probed.
 - `/api/v1/sys/storage` is wrapped in `data` (`TiinyClient.storage` unwraps it).
 - `/api/v1/sys/tailscale` → `{backend_state: "NeedsLogin", authenticated, enabled, self: null, ipv4: [], ipv6: [], device_name, …}`, no `status` field.
 - Catalog `thinking.levels`: Qwen3.6-35B-A3B-Turbo `[low]`, Qwen3.8-27B and its heretic `[low, medium, xhigh]`, gpt-oss-120b `[low, medium, high]` (whether the device acts on `reasoning_effort` is not checked yet).

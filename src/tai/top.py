@@ -262,12 +262,14 @@ def _amount(used: int, total: int, pct: float | None = None) -> str:
 
 
 def _meters(s: Sample, box: Box, g: Glyphs) -> list[str]:
+    """One bar per figure the device reports. GPU load and NPU memory are left out when it doesn't:
+    since the device's 2026-11-28 update nothing reports them, and an empty bar looked broken."""
     w = max(10, box.width - 40)
-    lines = [_rule("", box.width, g),
-             f"NPU mem {bar(s.npu_mem, w, g)} {_amount(s.npu_mem_used * 2**20, s.npu_mem_total * 2**20)}",
+    npu_mem = [f"NPU mem {bar(s.npu_mem, w, g)} {_amount(s.npu_mem_used * 2**20, s.npu_mem_total * 2**20)}"]
+    gpu = [f"GPU     {bar(s.gpu, w, g)} {s.gpu:>7.1f}%"] if s.gpu is not None else []
+    lines = [_rule("", box.width, g), *(npu_mem if s.npu_mem_total else []),
              f"Memory  {bar(s.mem, w, g)} {_amount(s.mem_used, s.mem_total, s.mem)}",
-             f"Budget  {bar(s.budget, w, g)} {s.budget:>7}% held by models",
-             f"GPU     {bar(s.gpu or 0.0, w, g)} " + (f"{s.gpu:>7.1f}%" if s.gpu is not None else "  not reported"),
+             f"Budget  {bar(s.budget, w, g)} {s.budget:>7}% held by models", *gpu,
              f"Disk    {bar(s.disk, w, g)} {_amount(s.disk_used, s.disk_total)}"]
     return lines + _cores(s.cores, box, g)
 
