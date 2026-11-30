@@ -6,6 +6,7 @@ key: whoever is there already has the device's own key."""
 
 from __future__ import annotations
 
+import socket
 import time
 
 import click
@@ -78,6 +79,9 @@ def keys_group(ctx):
 
     Without a subcommand, lists them. Run on the server, or on a client (TAI_URL)
     whose TAI_API_KEY is the server's own. Only a hash of each key is stored."""
+    if not ctx.obj.remote:  # say whose keys these are: a laptop's own keys are easy to mistake
+        err.print(f"[dim]Keys of the `tai serve` on this machine ({socket.gethostname()}). "
+                  "For a remote server's keys, set TAI_URL (or --url) and its TAI_API_KEY.[/]")
     if ctx.invoked_subcommand is None:
         ctx.invoke(keys_list)
 

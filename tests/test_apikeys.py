@@ -65,6 +65,7 @@ def test_cli_add_list_rm(tmp_path, monkeypatch):
     r = CliRunner()
     added = r.invoke(cli, ["keys", "add", "phone", "--expires", "7d"])
     assert added.exit_code == 0 and added.stdout.strip().startswith("tai_")
+    assert "on this machine" in added.stderr  # direct mode says whose keys these are
     listed = r.invoke(cli, ["keys"])
     assert "phone" in listed.stdout and "-" in listed.stdout
     assert r.invoke(cli, ["keys", "add", "phone"]).exit_code != 0

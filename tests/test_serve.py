@@ -284,6 +284,7 @@ def test_tai_keys_in_client_mode_goes_through_the_server(stack, monkeypatch, tmp
     monkeypatch.setenv("TAI_API_KEY", API_KEY)
     r = CliRunner()
     added = r.invoke(cli, ["keys", "add", "phone", "-e", "2w"])
+    assert "on this machine" not in added.stderr  # the hint is for direct mode only
     assert added.exit_code == 0, added.output
     assert "phone" in r.invoke(cli, ["keys"]).stdout
     assert r.invoke(cli, ["keys", "add", "bad/name"]).exit_code == 2
