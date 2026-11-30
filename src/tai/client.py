@@ -254,6 +254,17 @@ class TiinyClient:
         """Client mode: the `tai serve` it goes through ({version, build})."""
         return self._json("GET", "/_tai/version")
 
+    def server_keys(self) -> list[dict]:
+        """Client mode, with the server's TAI_API_KEY: its named keys (``name, created_at, expires_at, last_used_at``)."""
+        return self._json("GET", "/_tai/keys")["keys"]
+
+    def add_server_key(self, name: str, expires: str) -> dict:
+        """Client mode, with the server's TAI_API_KEY: a new named key (``key`` plus the fields above)."""
+        return self._json("POST", "/_tai/keys", json={"name": name, "expires": expires})
+
+    def remove_server_key(self, name: str) -> None:
+        self._json("DELETE", f"/_tai/keys/{name}")
+
     # -- device ----------------------------------------------------------
     def sys_status(self) -> dict:
         """CPU, memory, NPU and disk utilisation."""

@@ -1,4 +1,8 @@
-"""`tai keys`: the named, expiring API keys `tai serve` accepts on this machine (see apikeys.py)."""
+"""`tai keys`: the named, expiring API keys `tai serve` accepts (see apikeys.py).
+
+On a client (TAI_URL set) the commands go through `tai serve`, which allows them only with
+its own TAI_API_KEY. On the server itself they edit tai's database directly and ask for no
+key: whoever is there already has the device's own key."""
 
 from __future__ import annotations
 
@@ -8,18 +12,72 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from tai.apikeys import Expiry, KeyProblem, KeyRing
+from tai.apikeys import ApiKey, Expiry, KeyProblem, KeyRing
+from tai.client import TiinyError
 
 out = Console()
 err = Console(stderr=True)
 
 
+class LocalKeys:
+    """The keys in this machine's tai database (on the server)."""
+
+    def __init__(self, ring: KeyRing):
+        self.ring = ring
+
+    def all(self) -> list[ApiKey]:
+        return self.ring.all()
+
+    def add(self, name: str, expires: str) -> tuple[str, ApiKey]:
+        key = self.ring.add(name, Expiry.parse(expires))
+        return key, next(k for k in self.ring.all() if k.name == name)
+
+    def remove(self, name: str) -> bool:
+        return self.ring.remove(name)
+
+
+class RemoteKeys:
+    """The keys of the `tai serve` this client goes through."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def all(self) -> list[ApiKey]:
+        return [ApiKey.from_json(k) for k in self.client.server_keys()]
+
+    def add(self, name: str, expires: str) -> tuple[str, ApiKey]:
+        try:
+            made = self.client.add_server_key(name, expires)
+        except TiinyError as e:
+            if e.status == 400:
+                raise KeyProblem(str(e).split(": ", 1)[-1]) from None
+            raise
+        return made["key"], ApiKey.from_json(made)
+
+    def remove(self, name: str) -> bool:
+        try:
+            self.client.remove_server_key(name)
+        except TiinyError as e:
+            if e.status == 404:
+                return False
+            raise
+        return True
+
+
+def _keys(app) -> LocalKeys | RemoteKeys:
+    if app.remote:
+        return RemoteKeys(app.client)  # the server checks that this is its TAI_API_KEY
+    # on the server itself no key is asked for: whoever is here already has the device's own key
+    return LocalKeys(KeyRing(app.store.conn))
+
+
 @click.group("keys", invoke_without_command=True)
 @click.pass_context
 def keys_group(ctx):
-    """API keys for `tai serve` on this machine: named, and they can expire.
+    """API keys for `tai serve`: named, and they can expire.
 
-    Without a subcommand, lists them. Only a hash of each key is stored."""
+    Without a subcommand, lists them. Run on the server, or on a client (TAI_URL)
+    whose TAI_API_KEY is the server's own. Only a hash of each key is stored."""
     if ctx.invoked_subcommand is None:
         ctx.invoke(keys_list)
 
@@ -32,7 +90,7 @@ def _when(t: float | None, never: str = "never") -> str:
 @click.pass_obj
 def keys_list(app):
     """List the keys, with when they expire and were last used."""
-    rows = KeyRing(app.store.conn).all()
+    rows = _keys(app).all()
     if not rows:
         err.print("No keys. Make one with `tai keys add NAME`.")
         return
@@ -53,12 +111,11 @@ def keys_list(app):
 def keys_add(app, name, expires):
     """Make a key named NAME and print it (it is shown only this once)."""
     try:
-        expiry = Expiry.parse(expires)
-        key = KeyRing(app.store.conn).add(name, expiry)
+        key, made = _keys(app).add(name, expires)
     except KeyProblem as e:
         raise click.UsageError(str(e)) from None
     click.echo(key)
-    until = f", valid until {_when(expiry.at)}" if expiry.at else ", never expires"
+    until = f", valid until {_when(made.expires.at)}" if made.expires.at else ", never expires"
     err.print(f"[dim]Key {name!r}{until}. Shown only now: set it as TAI_API_KEY on the client.[/]")
 
 
@@ -67,6 +124,6 @@ def keys_add(app, name, expires):
 @click.pass_obj
 def keys_rm(app, name):
     """Remove key NAME; a running `tai serve` refuses it from the next request."""
-    if not KeyRing(app.store.conn).remove(name):
+    if not _keys(app).remove(name):
         raise click.UsageError(f"no key named {name!r} (tai keys lists them)")
     err.print(f"Removed key {name!r}.")

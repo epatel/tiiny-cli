@@ -251,3 +251,42 @@ def test_named_keys_work_until_they_expire_or_are_removed(stack, ring):
     while not any("[phone]" in line for line in logs) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert any("200" in line and "[phone]" in line for line in logs)
+
+
+def test_only_the_env_key_manages_keys_through_the_server(stack, ring):
+    url, _, logs = stack
+    master = client(url + "/tai")
+    made = master.add_server_key("laptop", "30d")
+    assert made["key"].startswith("tai_") and made["name"] == "laptop" and made["expires_at"] > time.time()
+    assert [k["name"] for k in master.server_keys()] == ["laptop"]
+    assert client(url, made["key"]).models() == [{"id": "q/Coder"}]  # the new key works at once
+    named = client(url, made["key"])
+    for call in (named.server_keys, lambda: named.add_server_key("x", "never"),
+                 lambda: named.remove_server_key("laptop")):
+        with pytest.raises(TiinyError, match="403.*Only the server's TAI_API_KEY"):
+            call()
+    with pytest.raises(TiinyError, match="400.*key name"):
+        master.add_server_key("TAI_API_KEY", "never")
+    master.remove_server_key("laptop")
+    with pytest.raises(TiinyError, match="404"):
+        master.remove_server_key("laptop")
+    assert ring.all() == []
+
+
+def test_tai_keys_in_client_mode_goes_through_the_server(stack, monkeypatch, tmp_path):
+    from click.testing import CliRunner
+
+    from tai.cli import cli
+
+    url, _, _ = stack
+    monkeypatch.setenv("TAI_HOME", str(tmp_path))
+    monkeypatch.setenv("TAI_URL", url)
+    monkeypatch.setenv("TAI_API_KEY", API_KEY)
+    r = CliRunner()
+    added = r.invoke(cli, ["keys", "add", "phone", "-e", "2w"])
+    assert added.exit_code == 0, added.output
+    assert "phone" in r.invoke(cli, ["keys"]).stdout
+    assert r.invoke(cli, ["keys", "add", "bad/name"]).exit_code == 2
+    monkeypatch.setenv("TAI_API_KEY", added.stdout.strip())  # a named key may not manage keys
+    refused = r.invoke(cli, ["keys"])
+    assert refused.exit_code == 1 and "403" in refused.output

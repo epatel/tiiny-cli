@@ -15,7 +15,11 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from tai.config import Env
+
 UNITS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")  # also a URL path segment: /_tai/keys/NAME
+MASTER = "TAI_API_KEY"  # the name a request with the server's own key gets
 
 
 class KeyProblem(ValueError):
@@ -59,6 +63,14 @@ class ApiKey:
     expires: Expiry
     last_used_at: float | None
 
+    def as_json(self) -> dict:
+        return {"name": self.name, "created_at": self.created_at, "expires_at": self.expires.at,
+                "last_used_at": self.last_used_at}
+
+    @classmethod
+    def from_json(cls, d: dict) -> ApiKey:
+        return cls(d["name"], d["created_at"], Expiry(d.get("expires_at")), d.get("last_used_at"))
+
 
 @dataclass(frozen=True)
 class Check:
@@ -79,6 +91,8 @@ class KeyRing:
 
     def add(self, name: str, expires: Expiry) -> str:
         """A new key for ``name``; returns the key (not stored, so not shown again)."""
+        if not NAME.fullmatch(name) or name == MASTER:
+            raise KeyProblem(f"a key name is 1-64 letters, digits, '.', '_' or '-' (and not {MASTER})")
         key = "tai_" + secrets.token_urlsafe(32)
         try:
             with self.conn:

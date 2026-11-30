@@ -70,6 +70,11 @@ class App:
             self._client = TiinyClient(load_settings(device=self._device, url=self._url))
         return self._client
 
+    @property
+    def remote(self) -> bool:
+        """Client mode: --url or TAI_URL points at a `tai serve`."""
+        return bool(self._url or Env().first("TAI_URL"))
+
     def device_settings(self) -> Settings:
         """The device itself (for `tai serve`), ignoring TAI_URL."""
         return load_settings(device=self._device, direct=True)

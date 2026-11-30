@@ -52,8 +52,16 @@ def test_expiry_forms():
             Expiry.parse(bad)
 
 
+def test_names_must_fit_a_url_segment(ring):
+    for bad in ("a/b", "", "x" * 65, "TAI_API_KEY", "with space"):
+        with pytest.raises(KeyProblem, match="key name"):
+            ring.add(bad, Expiry())
+
+
 def test_cli_add_list_rm(tmp_path, monkeypatch):
     monkeypatch.setenv("TAI_HOME", str(tmp_path))
+    monkeypatch.delenv("TAI_API_KEY", raising=False)  # on the server no key is needed
+    monkeypatch.delenv("TAI_URL", raising=False)
     r = CliRunner()
     added = r.invoke(cli, ["keys", "add", "phone", "--expires", "7d"])
     assert added.exit_code == 0 and added.stdout.strip().startswith("tai_")

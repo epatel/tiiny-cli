@@ -231,12 +231,13 @@ Each phase sees only the work folder and the handoffs, never the earlier convers
 One machine near the Tiiny runs the server; other machines use `tai` as usual through it. It is an alternative to Tailscale for reaching the device away from home: no VPN on the clients, and the device key stays on the server.
 
 ```sh
-tai keys add laptop --expires 90d            # on the server: one key per client (prints it once)
+tai serve --new-key                          # once: the admin key, TAI_API_KEY in the server's .env
 tai serve --port 8798                        # on the server (or TAI_SERVE_PORT; default 8765)
+tai keys add laptop --expires 90d            # one key per client (prints it once)
 TAI_URL=https://host/tai TAI_API_KEY=… tai chat    # anywhere else (or --url; put both in ~/.config/tai/.env)
 ```
 
-Keys have a name and may expire (`--expires 30d`, `12h`, `2026-12-31`, or `never`, the default). `tai keys` lists them with when they expire and were last used; `tai keys rm NAME` revokes one at once, without restarting the server. Only a hash of each key is stored. A `TAI_API_KEY` set on the server also still works, as a key that never expires.
+Keys have a name and may expire (`--expires 30d`, `12h`, `2026-12-31`, or `never`, the default). `tai keys` lists them with when they expire and were last used; `tai keys rm NAME` revokes one at once, without restarting the server. Only a hash of each key is stored. The server's own `TAI_API_KEY` (from its environment or `.env`) never expires and is the only key that may manage keys from a client (`TAI_URL`): a named key gets 403 there. On the server itself `tai keys` needs no key, since that machine already holds the device's own key.
 
 The server forwards the device API after checking the key, and never shares the device key. It listens on 127.0.0.1. Point nginx at it, e.g. `location /tai/ { proxy_pass http://127.0.0.1:8798; }`; the server ignores the `/tai` prefix by itself. Turn off buffering and raise timeouts for streaming and long jobs. See `cards/serve.md` for the snippet. Sessions and settings stay on each client.
 

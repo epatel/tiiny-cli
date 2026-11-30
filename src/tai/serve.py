@@ -21,6 +21,7 @@ in the path is ignored: the route starts at the first ``/v1/``, ``/api/v1/``,
 from __future__ import annotations
 
 import hmac
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 import aiohttp
 from aiohttp import web
 
-from tai.apikeys import Check, KeyRing
+from tai.apikeys import MASTER, Check, Expiry, KeyProblem, KeyRing
 from tai.config import Settings
 
 FORWARDED_PREFIXES = ("/api/v1/", "/v1/")
@@ -60,12 +61,14 @@ def _caller(request: web.Request, cfg: ServeConfig) -> Check:
     if not given:
         return Check(None, "Missing API key.")
     if cfg.api_key and hmac.compare_digest(given.encode(), cfg.api_key.encode()):
-        return Check("TAI_API_KEY")
+        return Check(MASTER)
     return cfg.keys.check(given) if cfg.keys else Check(None, "Missing or wrong API key.")
 
 
 VERSION_PATH = "/_tai/version"  # the server's own version (needs the key); never a device route
+KEYS_PATH = "/_tai/keys"  # managing named keys (`tai keys` in client mode): TAI_API_KEY only
 OWN_PATHS = ("/healthz", VERSION_PATH)
+KEYS_ROUTE = re.compile(r"/_tai/keys(/[^/]+)?$")
 # The device's protocol gateways, chosen by Host name: /anthropic/v1/messages -> /v1/messages there.
 GATEWAYS = {"/anthropic/": "anthropic.api.tiiny", "/ollama/": "ollama.api.tiiny"}
 
@@ -83,14 +86,22 @@ class Route:
         return gateway[:-1] + self.path
 
 
+def _own_route(path: str) -> Route | None:
+    own = next((p for p in OWN_PATHS if path.endswith(p)), None)
+    keys = KEYS_ROUTE.search(path)
+    if own or keys:
+        return Route(own or KEYS_PATH + (keys[1] or ""))
+    return None
+
+
 def device_route(path: str) -> Route | None:
     """The device route in ``path``, ignoring any prefix nginx left in front
     (``/tai/v1/x`` -> ``/v1/x``, ``/tai/ollama/api/tags`` -> ``/api/tags`` on the Ollama host).
     The earliest marker wins, so a model id containing ``ollama/`` stays a device route.
-    ``/healthz`` and VERSION_PATH are the server's own; None for anything else."""
-    own = next((p for p in OWN_PATHS if path.endswith(p)), None)
+    ``/healthz``, VERSION_PATH and KEYS_PATH are the server's own; None for anything else."""
+    own = _own_route(path)
     if own:
-        return Route(own)
+        return own
     markers = [(path.find(m), m) for m in (*FORWARDED_PREFIXES, *GATEWAYS)]
     found = sorted((at, -len(m), m) for at, m in markers if at >= 0)  # /api/v1/ before the /v1/ inside it
     if not found:
@@ -125,6 +136,8 @@ def make_app(cfg: ServeConfig, log: Log = lambda line: print(line, file=sys.stde
             return _error(401, caller.problem)
         if path == VERSION_PATH:
             return web.json_response(about)
+        if path and path.startswith(KEYS_PATH):
+            return await _keys(request, path.removeprefix(KEYS_PATH).lstrip("/"), caller)
         if route is None:
             return _error(404, f"tai serve only forwards {', '.join((*FORWARDED_PREFIXES, *GATEWAYS))}")
         started = time.monotonic()
@@ -135,6 +148,40 @@ def make_app(cfg: ServeConfig, log: Log = lambda line: print(line, file=sys.stde
             return _error(502, f"tai serve can't reach the device at {cfg.device.device}: {e}")
         log(f"{request.method} {route.shown} {resp.status} {time.monotonic() - started:.1f}s [{caller.name}]")
         return resp
+
+    async def _keys(request: web.Request, name: str, caller: Check) -> web.Response:
+        """List (GET), add (POST {name, expires}) or remove (DELETE …/NAME) named keys."""
+        if caller.name != MASTER:
+            log(f"{request.method} {KEYS_PATH} refused [{caller.name}]")
+            return _error(403, f"Only the server's {MASTER} can manage keys.")
+        if cfg.keys is None:
+            return _error(404, "This server has no key store.")
+        action = {("GET", False): _list_keys, ("POST", False): _add_key,
+                  ("DELETE", True): _remove_key}.get((request.method, bool(name)))
+        if action is None:
+            return _error(405, "Use GET or POST on …/_tai/keys, DELETE on …/_tai/keys/NAME.")
+        return await action(request, name)
+
+    async def _list_keys(request: web.Request, name: str) -> web.Response:
+        return web.json_response({"keys": [k.as_json() for k in cfg.keys.all()]})
+
+    async def _remove_key(request: web.Request, name: str) -> web.Response:
+        if not cfg.keys.remove(name):
+            return _error(404, f"No key named {name!r}.")
+        log(f"removed key {name!r}")
+        return web.json_response({"removed": name})
+
+    async def _add_key(request: web.Request, _: str) -> web.Response:
+        try:
+            body = await request.json()
+            name = str(body["name"])
+            expires = Expiry.parse(str(body.get("expires") or "never"))
+            key = cfg.keys.add(name, expires)
+        except (ValueError, KeyError, TypeError) as e:  # KeyProblem is a ValueError
+            return _error(400, str(e) if isinstance(e, KeyProblem) else "Send JSON {name, expires}.")
+        log(f"added key {name!r}")
+        info = next(k for k in cfg.keys.all() if k.name == name)
+        return web.json_response({"key": key, **info.as_json()})
 
     async def _forward(request: web.Request, route: Route, auth: dict) -> web.StreamResponse:
         body = await request.read() if request.can_read_body else None
