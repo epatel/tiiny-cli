@@ -164,6 +164,7 @@ class AgentConfig:
     context_window: int = 0  # the model's context size in tokens; 0 = unknown (no budget checks)
     nudges: bool = True  # continue after an announced-but-not-done reply; break fix loops (agent/nudges.py)
     recheck: bool = True  # before a turn that changed files ends, check the task's requirements one by one
+    trusted: bool = False  # calls a tool's ``auto`` clears (edits in the project, sandboxed bash) don't ask
 
 
 @dataclass
@@ -431,7 +432,13 @@ class Agent:
             return f"Error: bad arguments for {name}: {e}", False, False
 
     def _auto_allowed(self, tool: Tool, args: dict) -> bool:
-        return self.auto_allow is not None and self.auto_allow(tool, args)
+        return self._trusted_call(tool, args) or (self.auto_allow is not None and self.auto_allow(tool, args))
+
+    def _trusted_call(self, tool: Tool, args: dict) -> bool:
+        """In trusted mode, a call the tool itself calls safe (edit in the project, sandboxed bash)."""
+        if not self.config.trusted or tool.auto is None:
+            return False
+        return tool.auto(args, self.config.ctx)
 
     def _permitted(self, tool: Tool, args: dict) -> bool:
         if tool.grant is None or self._auto_allowed(tool, args):

@@ -43,8 +43,8 @@ from tai.models import ResolveError
 RESULT_PREVIEW = 3000  # characters of a tool result shown when expanded
 
 HELP = """**Keys:** Enter send · Ctrl+J, Alt+Enter or `\\` then Enter for a new line · ↑/↓ earlier prompts · drag to select, Ctrl+C copy · Esc interrupt · Ctrl+C (nothing selected) quit
-**Commands:** `/tiiny` manage the device (`/tiiny help`) · `/think on|off` reasoning from the next request · `/recheck on|off` check the work against the task's requirements before finishing · `/phase start <goal>` phased work (`/phase help`) · `/compact [focus]` summarise the conversation to free context · `/clear` forget the conversation · `/view` open the browser viewer · `/skills` · `/mcp` · `/<skill> [task]` use a skill · `/help` · `/exit`
-Before edits and shell commands you'll be asked: **y** yes · **a** always (this session) · **n** no"""
+**Commands:** `/tiiny` manage the device (`/tiiny help`) · `/think on|off` reasoning from the next request · `/recheck on|off` check the work against the task's requirements before finishing · `/phase start <goal>` phased work (`/phase help`) · `/compact [focus]` summarise the conversation to free context · `/clear` forget the conversation · `/view` open the browser viewer · `/skills` · `/mcp` · `/jobs [stop N]` background commands · `/<skill> [task]` use a skill · `/help` · `/exit`
+Edits inside the project and sandboxed commands (they may write only in the project, temp and caches) run without asking; anything else asks: **y** yes · **a** always (this session) · **n** no. `tai config set agent.permissions ask` asks for every change."""
 
 PHASE_HELP = """**Phased work** — each phase starts with a fresh context and works from `.tai/work/<task>/` (plan.md, notes, tools, tests) and the earlier phases' handoffs. It starts with explore and plan; the plan defines the rest.
 `/phase start <goal>` start · `/phase` status · `/phase next` start the next phase · `/phase redo` restart this phase fresh (its files stay) · `/phase resume` continue the latest task in this folder · `/phase stop` leave phased mode
@@ -235,7 +235,7 @@ class AgentEvent(Message):
 
 # Dialog height: at most 85% of the screen; around the preview: border 2 + padding 2 +
 # title 1 + the preview's margin 2 + the key line 1 rows.
-DIALOG_SHARE, DIALOG_CHROME, PREVIEW_MAX = 0.85, 8, 30
+DIALOG_SHARE, DIALOG_CHROME, PREVIEW_MAX = 0.5, 4, 12
 
 
 class PermissionScreen(ModalScreen[Decision]):
@@ -275,6 +275,13 @@ class PermissionScreen(ModalScreen[Decision]):
         self.dismiss(decision)
 
 
+def _job_to_stop(jobs, arg: str):
+    """The job `/jobs stop N` names, or None."""
+    verb, _, number = arg.strip().partition(" ")
+    number = number.strip()
+    return jobs.get(int(number)) if verb == "stop" and number.isdigit() else None
+
+
 class AgentApp(App):
     CSS = """
     #title { background: $boost; color: $text-muted; padding: 0 1; height: 1; }
@@ -289,10 +296,12 @@ class AgentApp(App):
     Collapsible { border: none; padding: 0; margin: 0 0 0 2; }
     #status { height: 1; padding: 0 1; color: $text-muted; }
     #prompt { height: auto; max-height: 12; margin: 0 1; }
-    PermissionScreen, ConfirmScreen, PhaseGateScreen { align: center middle; }
-    #permission { width: 90%; height: auto; max-height: 85%; border: thick $warning; background: $surface;
-                  padding: 1 2; }
-    #perm-body { height: auto; margin: 1 0; }  /* max-height set by PermissionScreen._fit_body */
+    ConfirmScreen, PhaseGateScreen { align: center middle; }
+    PermissionScreen { align: center bottom; }
+    #permission { width: 100%; height: auto; max-height: 85%; border: round $warning; background: $surface;
+                  padding: 0 1; }
+    PermissionScreen #permission { margin-bottom: 3; }
+    #perm-body { height: auto; margin: 0; }  /* max-height set by PermissionScreen._fit_body */
     """
     BINDINGS = [Binding("escape", "interrupt", "Interrupt"),
                 Binding("ctrl+c", "copy_or_quit", "Copy/Quit", priority=True),
@@ -443,7 +452,8 @@ class AgentApp(App):
     def _command(self, cmd: str, arg: str) -> None:
         actions = {"exit": self.action_quit, "quit": self.action_quit, "q": self.action_quit,
                    "clear": self.action_clear, "help": lambda: self._note(HELP),
-                   "skills": self._list_skills, "mcp": self._list_servers, "view": self._view}
+                   "skills": self._list_skills, "mcp": self._list_servers, "view": self._view,
+                   "jobs": lambda: self._jobs_cmd(arg)}
         if cmd in actions:
             actions[cmd]()
         elif cmd == "tiiny":
@@ -664,6 +674,17 @@ class AgentApp(App):
         rows = [f"- **{name}** — {desc}" for name, desc in self.info.skills]
         self._note("**Skills** (`/<name> [task]` to use one)\n\n" + "\n".join(rows) if rows else
                    "No skills found in `.claude/skills/`, `~/.claude/skills/` or `~/.config/tai/skills/`.")
+
+    def _jobs_cmd(self, arg: str) -> None:
+        """/jobs lists the agent's background commands; /jobs stop N stops one."""
+        jobs = self.agent.config.ctx.jobs
+        job = _job_to_stop(jobs, arg)
+        if job is not None:
+            job.stop()
+            self._note(f"Stopped {job.describe()}")
+            return
+        rows = [f"- {line}" for line in jobs.listing().splitlines()]
+        self._note("**Jobs**\n\n" + "\n".join(rows) + "\n\n`/jobs stop N` stops one; all stop when you exit.")
 
     def _list_servers(self) -> None:
         rows = [f"- {line}" for line in self.info.servers]

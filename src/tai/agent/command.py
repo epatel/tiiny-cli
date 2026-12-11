@@ -17,6 +17,7 @@ import click
 from tai.agent import compact, mcp_client, skills
 from tai.agent.loop import MAX_STEPS, Agent, AgentConfig, Decision, Transcript
 from tai.agent.prompt import system_prompt
+from tai.agent.shell import sandbox_prefix
 from tai.agent.tools import TOOLS, Tool, ToolContext
 from tai.agent.media import MediaContext, media_tools
 from tai.agent.web import web_tools
@@ -90,6 +91,16 @@ def max_steps(app) -> int:
     return 0 if value == "off" else int(value)
 
 
+def trusted(app) -> bool:
+    """`agent.permissions`: project (default: edits in the project and sandboxed commands don't ask) or ask."""
+    return app.store.get_setting("agent.permissions") != "ask"
+
+
+def tool_context(app, root: Path) -> ToolContext:
+    """Bash is sandboxed (writes only in the project, temp and caches) in trusted mode where macOS allows it."""
+    return ToolContext(root, sandbox=sandbox_prefix(root, data_dir()) if trusted(app) else ())
+
+
 def recheck(app) -> bool:
     """`agent.recheck`: on (default) or off — the requirements check before a turn that changed files ends."""
     return app.store.get_setting("agent.recheck") != "off"
@@ -156,10 +167,14 @@ def run_agent(app, req: AgentRequest) -> None:
         media = MediaContext(app.client, viewer, agent_model=s.model.id)
         ext.tools.update(media_tools(media))
         ui = _build_app(app, s, ext, req)
-        ui.agent.on_cancel.extend([viewer.cancel_asks, media.cancel.set])
+        jobs = ui.agent.config.ctx.jobs
+        ui.agent.on_cancel.extend([viewer.cancel_asks, media.cancel.set, jobs.interrupt])
         ui.info.open_viewer = lambda: _open_viewer(viewer)
         media.ui = TuiLoaderUI(ui)
-        ui.run()
+        try:
+            ui.run()
+        finally:
+            jobs.stop_all()
     finally:
         viewer.close()
         ext.close()
@@ -175,9 +190,9 @@ def _build_app(app, s: AgentSession, ext: Extensions, req: AgentRequest) -> Agen
     from tai.cli import _think_extra  # shared with ask/chat
 
     think = _think_extra(app, s.model, req.think, settings=AGENT_THINK_SETTINGS)
-    config = AgentConfig(s.model.id, system_prompt(s.root, s.model.name, ext.prompt), ToolContext(s.root),
+    config = AgentConfig(s.model.id, system_prompt(s.root, s.model.name, ext.prompt), tool_context(app, s.root),
                          extra=think, tools=ext.tools, context_window=s.model.context,
-                         max_steps=max_steps(app), recheck=recheck(app))
+                         max_steps=max_steps(app), recheck=recheck(app), trusted=trusted(app))
     sink = SessionSink(app.store, s)
     transcript = Transcript(s.messages, on_message=sink.save, on_replace=sink.compacted)
     agent = Agent(app.client, config, lambda *a: Decision.DENY, transcript)  # the TUI installs its approver

@@ -115,6 +115,7 @@ tai config set agent.think off                 # the same for tai agent only (al
 tai config set agent.compact 70                # tai agent compacts at 70% of the context (default 85; off)
 tai config set agent.max_steps 400             # model calls per tai agent turn before it pauses (default 200; off)
 tai config set agent.recheck off               # skip the requirements check before a turn ends (default on)
+tai config set agent.permissions ask           # ask before every edit and command (default: project)
 tai config set show_thinking off               # tai chat: hide the reasoning text by default
 ```
 
@@ -152,7 +153,9 @@ tai agent --no-save                # leave no session or prompt history behind
 tai agent --phase "add shell completion"   # phased work on a larger task (below)
 ```
 
-**Permissions.** Reading never asks. Edits show a diff and commands show the command line before they run: **y** yes, **a** always (this session), **n** no. Web searches and page fetches ask too. Writes outside the project ask every time.
+**Permissions.** Reading never asks, and neither do edits inside the project. On macOS commands run sandboxed (they may write only in the project, temp folders, caches and tai's data folder) and don't ask either, except those that reach out or drive the device (`git push`, `ssh`, `sudo`, `gh`, `tai`, `curl … | sh`, …). Everything else asks with a small dialog showing the diff or command: **y** yes, **a** always (this session), **n** no. A command the sandbox blocks can be rerun unsandboxed, which asks. Web searches and page fetches ask too; writes outside the project ask every time. Without sandbox-exec (Linux) commands ask as before; `tai config set agent.permissions ask` makes every edit and command ask.
+
+**Servers and long runs.** The agent starts servers and watchers as background jobs: they keep running while it works, their output goes to a log it reads with `job_output`, and `/jobs` lists them (`/jobs stop N`). A command that leaves processes behind (`server &`) becomes a job instead of blocking. Esc stops the command in the foreground; all jobs stop when you exit.
 
 **Inside the agent**
 

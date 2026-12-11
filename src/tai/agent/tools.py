@@ -3,7 +3,8 @@
 Each tool has an OpenAI function schema, a ``run`` that returns text for the
 model (errors raise ToolError and are reported back to the model, not the user),
 and, for tools that change things, a ``preview`` the permission prompt shows.
-``grant`` names the permission group an "always allow" answer covers.
+``grant`` names the permission group an "always allow" answer covers; ``auto`` says
+when a call is safe enough to run without asking (with ``agent.permissions`` = project).
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from tai.agent.shell import CommandStopped, Jobs, asks_first
 
 MAX_OUTPUT = 30_000  # characters returned to the model per tool call
 MAX_LINES = 2000  # default lines per read
@@ -34,6 +37,8 @@ class ToolContext:
     root: Path
     bash_timeout: float = 120.0
     wrap: tuple[str, ...] = ()  # prefix for bash commands, e.g. a sandbox (the benchmarks use sandbox-exec)
+    sandbox: tuple[str, ...] = ()  # confines bash's writes to the project (shell.sandbox_prefix); set = run unasked
+    jobs: Jobs = field(default_factory=Jobs)
 
     def resolve(self, path: str) -> Path:
         p = Path(path).expanduser()
@@ -66,6 +71,7 @@ class Tool:
     required: list[str] = field(default_factory=list)
     schema: dict | None = None  # full JSON schema (MCP tools); overrides params/required
     display: str | None = None  # UI label instead of the name, e.g. "aihealth · score_file"
+    auto: Callable[[dict, ToolContext], bool] | None = None  # this call needs no asking (trusted mode)
 
     def spec(self) -> dict:
         schema = self.schema or {"type": "object", "properties": self.params, "required": self.required}
@@ -169,19 +175,55 @@ def run_edit(args: dict, ctx: ToolContext) -> str:
 
 # ------------------------------------------------------------------ bash
 def preview_bash(args: dict, ctx: ToolContext) -> Preview:
-    return Preview("Run command", args["command"], "command")
+    where = "" if not ctx.sandbox else " (no sandbox)" if args.get("unsandboxed") else " (sandboxed)"
+    title = "Run in the background" if args.get("background") else "Run command"
+    return Preview(title + where, args["command"], "command")
+
+
+def bash_auto(args: dict, ctx: ToolContext) -> bool:
+    """Sandboxed commands run unasked, except those that reach out (ssh, git push, tai, …)."""
+    return bool(ctx.sandbox) and not args.get("unsandboxed") and not asks_first(args["command"])
+
+
+def edit_auto(args: dict, ctx: ToolContext) -> bool:
+    return ctx.inside(ctx.resolve(args["path"]))
+
+
+def _bash_argv(args: dict, ctx: ToolContext) -> list[str]:
+    jail = () if args.get("unsandboxed") else ctx.sandbox
+    return [*ctx.wrap, *jail, "/bin/bash", "-c", args["command"]]
 
 
 def run_bash(args: dict, ctx: ToolContext) -> str:
-    timeout = float(args.get("timeout") or ctx.bash_timeout)
+    argv, command = _bash_argv(args, ctx), args["command"]
+    if args.get("background"):
+        return truncate(ctx.jobs.background(argv, ctx.root, command))
     try:
-        r = subprocess.run([*ctx.wrap, "/bin/bash", "-c", args["command"]], cwd=ctx.root, stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired as e:
-        partial = (e.stdout or "") + (e.stderr or "") if isinstance(e.stdout, str) else ""
-        raise ToolError(f"Command timed out after {timeout:.0f}s\n{truncate(partial, 4000)}") from e
-    output = (r.stdout + ("\n" if r.stdout and r.stderr else "") + r.stderr).strip()
-    return truncate(f"exit code {r.returncode}\n{output}" if output else f"exit code {r.returncode}")
+        code, output = ctx.jobs.run(argv, ctx.root, command, float(args.get("timeout") or ctx.bash_timeout))
+    except CommandStopped as e:
+        raise ToolError(truncate(str(e), 4000)) from None
+    output = output.strip()
+    return truncate(f"exit code {code}\n{output}" if output else f"exit code {code}")
+
+
+def _job(args: dict, ctx: ToolContext):
+    job = ctx.jobs.get(int(args["id"]))
+    if job is None:
+        raise ToolError(f"No job {args['id']}. Jobs:\n{ctx.jobs.listing()}")
+    return job
+
+
+def run_job_output(args: dict, ctx: ToolContext) -> str:
+    if args.get("id") is None:
+        return ctx.jobs.listing()
+    job = _job(args, ctx)
+    return truncate(f"{job.describe()}\n{job.tail(int(args.get('lines') or 50)) or '(no output)'}")
+
+
+def run_job_stop(args: dict, ctx: ToolContext) -> str:
+    job = _job(args, ctx)
+    job.stop()
+    return f"Stopped. {job.describe()}\n{job.tail(10)}"
 
 
 # ------------------------------------------------------------------ search
@@ -278,17 +320,27 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
          run_read, required=["path"]),
     Tool("write", "Create or overwrite a file with the given content. Prefer edit for changes to existing files.",
          {"path": _PATH, "content": {"type": "string"}},
-         run_write, preview_write, grant="files", required=["path", "content"]),
+         run_write, preview_write, grant="files", required=["path", "content"], auto=edit_auto),
     Tool("edit", "Replace an exact string in a file. old_string must match exactly (including indentation) "
                  "and be unique unless replace_all is true. Read the file first.",
          {"path": _PATH, "old_string": {"type": "string"}, "new_string": {"type": "string"},
           "replace_all": {"type": "boolean", "description": "Replace every occurrence"}},
-         run_edit, preview_edit, grant="files", required=["path", "old_string", "new_string"]),
+         run_edit, preview_edit, grant="files", required=["path", "old_string", "new_string"], auto=edit_auto),
     Tool("bash", "Run a shell command in the project root (non-interactive, no stdin). "
-                 "Returns exit code and combined output.",
+                 "Returns exit code and combined output. For servers, watchers and anything that keeps "
+                 "running, set background: true (don't use &); then use job_output and job_stop.",
          {"command": {"type": "string"},
-          "timeout": {"type": "number", "description": "Seconds (default 120)"}},
-         run_bash, preview_bash, grant="bash", required=["command"]),
+          "timeout": {"type": "number", "description": "Seconds (default 120)"},
+          "background": {"type": "boolean", "description": "Start it as a job and return at once"},
+          "unsandboxed": {"type": "boolean",
+                          "description": "Run without the sandbox (asks the user). Only when a command "
+                                         "failed because it may not write outside the project"}},
+         run_bash, preview_bash, grant="bash", required=["command"], auto=bash_auto),
+    Tool("job_output", "Status and latest output of a background job; without id, list the jobs.",
+         {"id": {"type": "integer"}, "lines": {"type": "integer", "description": "Last lines (default 50)"}},
+         run_job_output),
+    Tool("job_stop", "Stop a background job and everything it started.",
+         {"id": {"type": "integer"}}, run_job_stop, required=["id"]),
     Tool("grep", "Search file contents with a regular expression. Returns path:line:text.",
          {"pattern": {"type": "string"}, "path": {"type": "string", "description": "File or directory (default .)"},
           "glob": {"type": "string", "description": "Only files matching, e.g. *.py"},

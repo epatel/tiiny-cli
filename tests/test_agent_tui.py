@@ -573,3 +573,21 @@ def test_recheck_command_switches_it_for_the_run(tmp_path):
             await send(pilot, "/recheck on")
             assert app.agent.config.recheck
     run(main())
+
+
+def test_jobs_lists_and_stops_background_commands(tmp_path):
+    async def main():
+        app = make_app(tmp_path, text_reply("ok"))
+        jobs = app.agent.config.ctx.jobs
+        jobs.background(["/bin/sleep", "30"], tmp_path, "sleep 30")
+        try:
+            async with app.run_test(size=(100, 30)) as pilot:
+                await send(pilot, "/jobs")
+                await pilot.pause()
+                assert "job 1 · running" in texts(app)
+                await send(pilot, "/jobs stop 1")
+                await wait_until(pilot, lambda: "Stopped job 1" in texts(app))
+            assert not jobs.get(1).running
+        finally:
+            jobs.stop_all()
+    run(main())
