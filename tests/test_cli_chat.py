@@ -1,12 +1,16 @@
 """`tai ask` and `tai chat` end to end through click, against a fake device."""
 
 import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
 
 import tai.cli as cli_mod
-from tai.config import Settings
+from tai.config import Settings, data_dir
+from tai.db import Store
 
 MODELS = [
     {"id": "q/Vision", "display_name": "Vision", "type": "Image-Text-to-Text", "npu_usage": 40,
@@ -184,3 +188,21 @@ def test_agent_max_steps_setting(fake):
     assert r.exit_code == 2 and "at least 10" in r.output
     assert run("config", "set", "agent.max_steps", "500").output.strip() == "agent.max_steps = 500"
     assert run("config", "set", "agent.max_steps", "off").output.strip() == "agent.max_steps = off"
+
+
+def test_agent_permissions_setting_reaches_the_agent(fake, tmp_path):
+    from tai.agent.command import tool_context, trusted
+
+    r = CliRunner().invoke(cli_mod.cli, ["config", "set", "agent.permissions", "never"])
+    assert r.exit_code == 2 and "project or ask" in r.output
+    run("config", "set", "agent.permissions", "ask")
+    app = SimpleNamespace(store=Store(data_dir() / "tai.db"))
+    assert not trusted(app) and tool_context(app, tmp_path).sandbox == ()
+    run("config", "set", "agent.permissions", "project")
+    assert trusted(app)
+
+
+def test_every_setting_the_code_reads_can_be_set():
+    src = Path(cli_mod.__file__).parent
+    read = {k for f in src.rglob("*.py") for k in re.findall(r'get_setting\("([\w.]+)"\)', f.read_text())}
+    assert "agent.permissions" in read and read <= cli_mod.SETTING_KEYS
