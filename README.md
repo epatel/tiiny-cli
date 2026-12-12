@@ -10,7 +10,7 @@
 
 Use every model on your [Tiiny](https://www.tiiny.ai/) from the terminal, over Wi-Fi.
 
-Latest release: [tai 0.6.0](https://github.com/epatel/tiiny-cli/releases/tag/v0.6.0) (what's in it, how to install) · [all releases](https://github.com/epatel/tiiny-cli/releases)
+Latest release: [tai 0.6.1](https://github.com/epatel/tiiny-cli/releases/tag/v0.6.1) (what's in it, how to install) · [all releases](https://github.com/epatel/tiiny-cli/releases)
 
 ```
 $ tai models
@@ -153,7 +153,7 @@ tai agent --no-save                # leave no session or prompt history behind
 tai agent --phase "add shell completion"   # phased work on a larger task (below)
 ```
 
-**Permissions.** Reading never asks, and neither do edits inside the project. On macOS commands run sandboxed (they may write only in the project, temp folders, caches and tai's data folder) and don't ask either, except those that reach out or drive the device (`git push`, `ssh`, `sudo`, `gh`, `tai`, `curl … | sh`, …). Everything else asks with a small dialog showing the diff or command: **y** yes, **a** always (this session), **n** no. A command the sandbox blocks can be rerun unsandboxed, which asks. Web searches and page fetches ask too; writes outside the project ask every time. Without sandbox-exec (Linux) commands ask as before; `tai config set agent.permissions ask` makes every edit and command ask.
+**Permissions.** Reading never asks, and neither do edits inside the project, except files that make other programs run code later (git hooks and config, `.mcp.json`, `.claude/`, `.vscode/`); the sandbox blocks commands from changing those too. On macOS commands run sandboxed (they may write only in the project, temp folders, caches and tai's data folder) and don't ask either, except those that reach out or drive the device (`git push`, `ssh`, `sudo`, `gh`, `tai`, `curl … | sh`, …). Everything else asks with a small dialog showing the diff or command: **y** yes, **a** always (this session), **n** no. A command the sandbox blocks can be rerun unsandboxed, which asks. Protected files, unsandboxed runs and the commands listed above ask every time: *always* never covers them. The command list catches the usual spellings, not every disguise, and the sandbox doesn't limit network access. Web searches and page fetches ask too; writes outside the project ask every time. Without sandbox-exec (Linux) commands ask as before; `tai config set agent.permissions ask` makes every edit and command ask.
 
 **Servers and long runs.** The agent starts servers and watchers as background jobs: they keep running while it works, their output goes to a log it reads with `job_output`, and `/jobs` lists them (`/jobs stop N`). A command that leaves processes behind (`server &`) becomes a job instead of blocking. Esc stops the command in the foreground; all jobs stop when you exit.
 

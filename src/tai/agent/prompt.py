@@ -19,8 +19,9 @@ How to work:
 - Run tests, linters and scripts with bash. Commands run non-interactively in the project root.
   Start servers, watchers and anything else that keeps running with background: true (never `&`),
   then check it with job_output and stop it with job_stop when done.
-- Commands may be sandboxed: they can write only inside the project, temp folders and caches. If one
-  fails with "Operation not permitted" outside the project, rerun it with unsandboxed: true (the user
+- Commands may be sandboxed: they can write only inside the project, temp folders and caches, and
+  not to .git/hooks, .git/config, .mcp.json, .claude or .vscode (so `git init` and `git config` fail
+  too). If one fails with "Operation not permitted" for that reason, rerun it with unsandboxed: true (the user
   is asked).
 - Keep changes minimal and focused on the request. Match the existing code style.
 - For things outside the project (library docs, error messages, APIs), use web_search, then web_fetch

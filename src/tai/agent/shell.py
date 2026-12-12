@@ -27,12 +27,22 @@ STARTUP_WAIT = 2.0  # seconds a background command gets to fail before it counts
 STOP_WAIT = 3.0  # seconds between SIGTERM and SIGKILL
 TAIL_BYTES = 64_000
 
-# Commands that always ask, even when sandboxed: they reach other machines, publish, need
-# root, drive the Tiiny device (may unload models) or open apps. Matched at a command's start.
-ASK_FIRST = re.compile(
-    r"(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*"
-    r"(sudo|su|ssh|scp|sftp|rsync|tai|gh|open|osascript|git\s+push|npm\s+publish|cargo\s+publish|twine"
-    r"|docker\s+push|curl\b[^;&|]*\|\s*(?:ba|z)?sh)\b")
+# Commands that ask every time, even when sandboxed: they reach other machines, publish, need
+# root, drive the Tiiny device (may unload models) or open apps. Matched where a command can
+# start, also behind a path, a wrapper (`env`, `xargs`, `bash -c "…"`) or git's own options.
+# It catches the usual spellings, not a determined disguise (a script file, an alias).
+_WRAPPERS = (r"(?:(?:[^\s;&|()\"'`]*/)?(?:env|xargs|nohup|time|timeout|command|exec|nice|eval|then|do|else|(?:ba|z|da)?sh"
+             r"|python[\d.]*) +(?:(?:-\S+|\d\S*|\w+=\S*) +)*[\"']?)*")
+_RISKY = (r"(?:sudo|su|ssh|scp|sftp|rsync|tai|gh|open|osascript|twine"
+          r"|git(?: +(?:-c +\S+|-\S+))* +push"
+          r"|(?:npm|pnpm|yarn|cargo) +(?:-\S+ +)*publish|(?:docker|podman) +(?:image +)?push"
+          r"|(?:curl|wget)\b[^;&|]*\| *(?:sudo +)?(?:\S*/)?(?:ba|z|da)?sh)")
+ASK_FIRST = re.compile(r"(?:^|[;&|(`\n{!]) *(?:\w+=\S* +)*" + _WRAPPERS
+                       + r"[\"']?(?:[^\s;&|()\"'`]*/)?" + _RISKY + r"(?=$|[\s;&|)\"'`<>])", re.IGNORECASE)
+
+# Files in the project that make other programs run code later, outside the sandbox: git hooks and
+# config, MCP servers, Claude Code hooks, editor tasks. Changing them asks every time.
+PROTECTED = (".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude", ".vscode")
 
 
 class CommandStopped(Exception):
@@ -40,7 +50,14 @@ class CommandStopped(Exception):
 
 
 def asks_first(command: str) -> bool:
-    return bool(ASK_FIRST.search(command))
+    """Blanks are single-line in the pattern: matching them across lines took minutes on long commands."""
+    return bool(ASK_FIRST.search(command.replace("\\\n", " ").replace("\t", " ")))
+
+
+def is_protected(relative: Path) -> bool:
+    """Whether a path in the project is, or is inside, a PROTECTED one (at any depth, any case)."""
+    path = f"/{relative.as_posix().lower()}/"
+    return path.endswith("/.git/") or any(f"/{p}/" in path for p in PROTECTED)
 
 
 # ------------------------------------------------------------------ sandbox
@@ -55,17 +72,30 @@ def writable_paths(root: Path, data: Path) -> list[Path]:
     return list(dict.fromkeys(p.resolve() for p in paths))
 
 
-def sandbox_profile(paths: list[Path]) -> str:
+def _any_case(text: str) -> str:
+    """A regex for ``text`` in any case: macOS file systems usually ignore case."""
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else re.escape(c) for c in text)
+
+
+def _protected_rule(root: Path) -> str:
+    """Deny PROTECTED at the project's top level, and replacing `.git` itself (a way around it)."""
+    base = re.sub(r"([\[\]\\.^$*+?(){}|])", r"\\\1", str(root)).replace('"', ".")
+    inside = "|".join(_any_case(p) for p in PROTECTED)
+    return f'(deny file-write* (regex #"^{base}/({inside})(/|$)") (regex #"^{base}/{_any_case(".git")}$"))\n'
+
+
+def sandbox_profile(root: Path, paths: list[Path]) -> str:
     allowed = " ".join(f"(subpath {_quote(p)})" for p in paths)
     return ("(version 1)\n(allow default)\n(deny file-write*)\n"
             f"(allow file-write* {allowed}\n"
-            '  (literal "/dev/null") (literal "/dev/zero") (regex #"^/dev/tty") (regex #"^/dev/fd/"))\n')
+            '  (literal "/dev/null") (literal "/dev/zero") (regex #"^/dev/tty") (regex #"^/dev/fd/"))\n'
+            + _protected_rule(root))
 
 
 def sandbox_prefix(root: Path, data: Path) -> tuple[str, ...]:
     """The prefix that confines a command's writes, or () where sandbox-exec is missing (not macOS)."""
     exe = shutil.which("sandbox-exec")
-    return (exe, "-p", sandbox_profile(writable_paths(root, data))) if exe else ()
+    return (exe, "-p", sandbox_profile(root.resolve(), writable_paths(root, data))) if exe else ()
 
 
 # ------------------------------------------------------------------ jobs

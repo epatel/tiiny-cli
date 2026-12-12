@@ -444,9 +444,9 @@ class Agent:
         if tool.grant is None or self._auto_allowed(tool, args):
             return True
         preview = tool.preview(args, self.config.ctx)  # may raise ToolError (e.g. edit target missing)
-        if tool.grant in self.granted and not preview.outside:
+        if tool.grant in self.granted and not preview.every_time:
             return True
         decision = self.approve(tool, args, preview)
-        if decision is Decision.ALWAYS and not preview.outside:
+        if decision is Decision.ALWAYS and not preview.every_time:
             self.granted.add(tool.grant)
         return decision is not Decision.DENY

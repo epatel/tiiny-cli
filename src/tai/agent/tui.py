@@ -254,7 +254,7 @@ class PermissionScreen(ModalScreen[Decision]):
             yield Static(f"[bold]{p.title}[/]{warn}", id="perm-title")
             with VerticalScroll(id="perm-body"):
                 yield Static(Syntax(p.body, lexer, theme="ansi_dark", word_wrap=True))
-            always = "" if p.outside else "   [bold]a[/] always"
+            always = "" if p.every_time else "   [bold]a[/] always"
             yield Static(f"[bold]y[/] yes{always}   [bold]n[/] no", id="perm-keys")
 
     def on_mount(self) -> None:
@@ -270,7 +270,7 @@ class PermissionScreen(ModalScreen[Decision]):
 
     def action_decide(self, choice: str) -> None:
         decision = Decision(choice)
-        if decision is Decision.ALWAYS and self.preview.outside:
+        if decision is Decision.ALWAYS and self.preview.every_time:
             decision = Decision.ALLOW
         self.dismiss(decision)
 

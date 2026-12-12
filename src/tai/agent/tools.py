@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tai.agent.shell import CommandStopped, Jobs, asks_first
+from tai.agent.shell import CommandStopped, Jobs, asks_first, is_protected
 
 MAX_OUTPUT = 30_000  # characters returned to the model per tool call
 MAX_LINES = 2000  # default lines per read
@@ -47,6 +47,10 @@ class ToolContext:
     def inside(self, p: Path) -> bool:
         return p == self.root or self.root in p.parents
 
+    def protected(self, p: Path) -> bool:
+        """In the project, but makes other programs run code later (git hooks, .mcp.json, …)."""
+        return self.inside(p) and is_protected(p.relative_to(self.root))
+
     def show(self, p: Path) -> str:
         """Path as the user should see it: relative inside the project."""
         return str(p.relative_to(self.root)) if self.inside(p) else str(p)
@@ -58,6 +62,11 @@ class Preview:
     body: str
     kind: str  # "diff" | "command"
     outside: bool = False  # touches files outside the project: never covered by "always"
+    risky: bool = False  # e.g. git push, unsandboxed, git hooks: never covered by "always" either
+
+    @property
+    def every_time(self) -> bool:
+        return self.outside or self.risky
 
 
 @dataclass
@@ -133,7 +142,7 @@ def preview_write(args: dict, ctx: ToolContext) -> Preview:
     p, old = _write_target(args, ctx)
     verb = "Overwrite" if p.exists() else "Create"
     return Preview(f"{verb} {ctx.show(p)}", _diff(ctx.show(p), old, args["content"]), "diff",
-                   outside=not ctx.inside(p))
+                   outside=not ctx.inside(p), risky=ctx.protected(p))
 
 
 def run_write(args: dict, ctx: ToolContext) -> str:
@@ -162,7 +171,7 @@ def preview_edit(args: dict, ctx: ToolContext) -> Preview:
     p = ctx.resolve(args["path"])
     old = _read_text(p)
     return Preview(f"Edit {ctx.show(p)}", _diff(ctx.show(p), old, _apply_edit(args, old)), "diff",
-                   outside=not ctx.inside(p))
+                   outside=not ctx.inside(p), risky=ctx.protected(p))
 
 
 def run_edit(args: dict, ctx: ToolContext) -> str:
@@ -177,16 +186,21 @@ def run_edit(args: dict, ctx: ToolContext) -> str:
 def preview_bash(args: dict, ctx: ToolContext) -> Preview:
     where = "" if not ctx.sandbox else " (no sandbox)" if args.get("unsandboxed") else " (sandboxed)"
     title = "Run in the background" if args.get("background") else "Run command"
-    return Preview(title + where, args["command"], "command")
+    return Preview(title + where, args["command"], "command", risky=_bash_risky(args, ctx))
+
+
+def _bash_risky(args: dict, ctx: ToolContext) -> bool:
+    """Reaches out (ssh, git push, tai, …) or leaves the sandbox: asks every time."""
+    return asks_first(args["command"]) or bool(ctx.sandbox and args.get("unsandboxed"))
 
 
 def bash_auto(args: dict, ctx: ToolContext) -> bool:
-    """Sandboxed commands run unasked, except those that reach out (ssh, git push, tai, …)."""
-    return bool(ctx.sandbox) and not args.get("unsandboxed") and not asks_first(args["command"])
+    return bool(ctx.sandbox) and not _bash_risky(args, ctx)
 
 
 def edit_auto(args: dict, ctx: ToolContext) -> bool:
-    return ctx.inside(ctx.resolve(args["path"]))
+    p = ctx.resolve(args["path"])
+    return ctx.inside(p) and not ctx.protected(p)
 
 
 def _bash_argv(args: dict, ctx: ToolContext) -> list[str]:
@@ -334,7 +348,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
           "background": {"type": "boolean", "description": "Start it as a job and return at once"},
           "unsandboxed": {"type": "boolean",
                           "description": "Run without the sandbox (asks the user). Only when a command "
-                                         "failed because it may not write outside the project"}},
+                                         "failed because the sandbox refused a write"}},
          run_bash, preview_bash, grant="bash", required=["command"], auto=bash_auto),
     Tool("job_output", "Status and latest output of a background job; without id, list the jobs.",
          {"id": {"type": "integer"}, "lines": {"type": "integer", "description": "Last lines (default 50)"}},
