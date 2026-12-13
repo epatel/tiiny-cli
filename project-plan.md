@@ -110,6 +110,7 @@ One line each; the how and why live in the cards and the code.
 - 2026-12-12 — No bubblewrap sandbox for Linux (commands ask there). User choice.
 - 2026-12-12 — Version 0.6.1, tagged `v0.6.1` (the permission fixes). User request.
 - 2026-12-12 — Fixed: `tai config set agent.permissions` was rejected in 0.6.0 and 0.6.1 (key missing from `SETTING_KEYS`); a test now checks that every setting the code reads can be set.
+- 2026-12-13 — "can't reach …" says where the address was set (`Settings.source`: --device, TAI_DEVICE in the environment, ./.env or ~/.config/tai/.env, or the tiiny config): an old TAI_DEVICE in a folder's `.env` wins over what `tiiny scan` saves. User request.
 - 2026-11-29 — Version 0.4.0, tagged `v0.4.0` (`tai serve` forwards the device's Anthropic and Ollama gateways). User request.
 - 2026-11-29 — Version 0.3.0, tagged `v0.3.0` (TiinyOS 1.1.1 support, `tai imports`, `--effort`, `--hf-token`, `tai top` fix). User request.
 - 2026-11-18 — `tai models` shows Params and Size (catalog `params`, `total_size`) and is grouped by type, then smallest first (`--sort name` for names); `/tiiny models` the same. User request.

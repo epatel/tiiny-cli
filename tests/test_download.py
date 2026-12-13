@@ -23,7 +23,7 @@ class FakeClient:
         self.log: list[tuple[str, str]] = []
         self.disk_ok = True
         self.chip = {"util_percent": 100.0, "temp_c": None, "power_w": None}
-        self.settings = Settings("dev", "tok")
+        self.settings = Settings("dev", "tok", source="TAI_DEVICE in ./.env")
 
     @property
     def downloads(self):
@@ -186,3 +186,4 @@ def test_an_unreachable_device_is_one_line_not_a_traceback(fake, monkeypatch):
     r = run("status")
     assert r.exit_code == 1 and r.exception.__class__ is SystemExit
     assert "error: can't reach 10.0.0.2: [Errno 65] No route to host" in r.output
+    assert "The address is from TAI_DEVICE in ./.env" in " ".join(r.output.split())

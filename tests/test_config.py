@@ -65,3 +65,18 @@ def test_user_dotenv_applies_everywhere_and_the_folder_env_wins(env):
     assert (load_settings().device, load_settings().token) == ("https://host/tai", "user-key")
     (env / ".env").write_text("TAI_API_KEY=folder-key\n")
     assert load_settings().token == "folder-key"
+
+
+def test_the_settings_say_where_the_address_is_from(env, monkeypatch):
+    assert "the tiiny CLI's config; if it changed, run `tiiny scan`." in load_settings().unreachable_hint
+    user = env / "home" / ".config" / "tai" / ".env"
+    user.parent.mkdir(parents=True)
+    user.write_text("TAI_DEVICE=10.0.0.3\n")
+    assert load_settings().source == "TAI_DEVICE in ~/.config/tai/.env"
+    (env / ".env").write_text("TAI_DEVICE=10.0.0.4\nTAI_API_KEY=k\n")
+    s = load_settings()
+    assert (s.device, s.source) == ("10.0.0.4", "TAI_DEVICE in ./.env") and "correct or remove" in s.unreachable_hint
+    monkeypatch.setenv("TAI_DEVICE", "10.0.0.5")
+    assert load_settings(device="10.0.0.5").source == "TAI_DEVICE in the environment"  # click passes it as --device
+    assert load_settings(device="10.0.0.6").source == "--device"
+    assert "Is `tai serve` running there? The address is from --url." == load_settings(url="http://h/tai").unreachable_hint
