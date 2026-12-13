@@ -153,6 +153,17 @@ def test_cancel_before_tools_answers_every_call(project):
     assert agent.messages[-1]["role"] == "tool" and "Interrupted" in agent.messages[-1]["content"]
 
 
+def test_cancel_while_a_call_is_written_leaves_the_session_usable(project):
+    """The device refuses a conversation with a tool call whose arguments aren't JSON."""
+    agent, client, _ = make(project, tool_reply("write", {"path": "big.txt", "content": "x"}), text_reply("ok"))
+    for e in agent.run("write it"):
+        if isinstance(e, ToolCallProgress) and e.chars:
+            agent.cancel()
+    list(agent.run("go on"))
+    sent = [c["function"]["arguments"] for m in client.requests[1]["messages"] for c in m.get("tool_calls", [])]
+    assert sent == ["{}"]
+
+
 def test_max_steps(project):
     agent, _, _ = make(project, *[tool_reply("ls", {}, f"c{i}") for i in range(3)])
     agent.config.max_steps = 3

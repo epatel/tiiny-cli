@@ -209,6 +209,28 @@ class _Accumulator:
         return msg
 
 
+@dataclass
+class _Call:
+    """A tool call as it stands in an assistant message."""
+    raw: dict
+
+    @property
+    def args(self) -> dict | None:
+        """None when the arguments aren't a JSON object (cut off by Esc, or badly written)."""
+        try:
+            args = json.loads(self.raw["function"]["arguments"] or "{}")
+        except json.JSONDecodeError:
+            return None
+        return args if isinstance(args, dict) else None
+
+    def sendable(self) -> dict:
+        """With empty arguments in place of unreadable ones: the device refuses the whole conversation
+        otherwise, on every later message. The call's tool result says what went wrong."""
+        if self.args is not None:
+            return self.raw
+        return {**self.raw, "function": {**self.raw["function"], "arguments": "{}"}}
+
+
 def model_missing(e: TiinyError) -> bool:
     """The device's ways of saying a model isn't loaded (404 model_not_found)."""
     text = str(e)
@@ -379,11 +401,18 @@ class Agent:
         yield Notice("Model reloaded — continuing")
         return (yield from self.stream())
 
+    @staticmethod
+    def _sendable(messages: list[dict]) -> Iterator[dict]:
+        for msg in messages:
+            calls = msg.get("tool_calls")
+            yield {**msg, "tool_calls": [_Call(c).sendable() for c in calls]} if calls else msg
+
     def stream(self, messages: list[dict] | None = None) -> Iterator[Event]:
         """One model request on ``messages`` (default: the conversation), with the system prompt
         and tools added; returns the reply message."""
         acc = _Accumulator()
-        convo = [{"role": "system", "content": self.config.system}, *(self.messages if messages is None else messages)]
+        convo = [{"role": "system", "content": self.config.system},
+                 *self._sendable(self.messages if messages is None else messages)]
         tools = [t.spec() for t in self.config.tools.values()]
         # return_progress: the device then streams prompt_progress while it reads the prompt
         stream = self.client.chat_stream(self.config.model_id, convo, tools=tools, return_progress=True,
@@ -402,11 +431,8 @@ class Agent:
     def _call(self, call: dict) -> Iterator[Event]:
         name = call["function"]["name"]
         tool = self.config.tools.get(name)
-        try:
-            args = json.loads(call["function"]["arguments"] or "{}")
-        except json.JSONDecodeError:
-            args = None
-        label = tool.summary(args) if tool and isinstance(args, dict) else name
+        args = _Call(call).args
+        label = tool.summary(args) if tool and args is not None else name
         yield ToolStart(call["id"], name, label)
         result, ok, denied = self._execute(tool, name, args)
         if self.config.nudges:

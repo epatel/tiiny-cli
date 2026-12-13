@@ -111,6 +111,7 @@ One line each; the how and why live in the cards and the code.
 - 2026-12-12 — Version 0.6.1, tagged `v0.6.1` (the permission fixes). User request.
 - 2026-12-12 — Fixed: `tai config set agent.permissions` was rejected in 0.6.0 and 0.6.1 (key missing from `SETTING_KEYS`); a test now checks that every setting the code reads can be set.
 - 2026-12-13 — "can't reach …" says where the address was set (`Settings.source`: --device, TAI_DEVICE in the environment, ./.env or ~/.config/tai/.env, or the tiiny config): an old TAI_DEVICE in a folder's `.env` wins over what `tiiny scan` saves. User request.
+- 2026-12-13 — Fixed: Esc while the agent's model was writing a tool call made the session unusable (half the arguments stayed in the conversation, which the device refuses). Found in the manager experiments; user go-ahead.
 - 2026-12-13 — Version 0.6.2, tagged `v0.6.2` (`agent.permissions` can be set; "can't reach" names the address's source). User request.
 - 2026-11-29 — Version 0.4.0, tagged `v0.4.0` (`tai serve` forwards the device's Anthropic and Ollama gateways). User request.
 - 2026-11-29 — Version 0.3.0, tagged `v0.3.0` (TiinyOS 1.1.1 support, `tai imports`, `--effort`, `--hf-token`, `tai top` fix). User request.
@@ -129,7 +130,7 @@ One line each; the how and why live in the cards and the code.
 - 2026-11-15 — Benchmarks: runs cut off by `--timeout` are marked `timed_out` (log + summary column); `--timeout 0` = no limit. The default stays 60 min. User report (3 of 7 first-run results were cut off, phased hit hardest).
 
 ## Current state / handoff
-- **Built:** every command in M2 plus `info`, `video`, `-x`, `serve`/client mode, and `tai agent` with tools, viewer, media, web, MCP, skills, `/tiiny`, phased work (M9) and compaction. 429 unit tests pass (benchmark tests are on the `benchmarks` branch) (no device needed), also in CI on Python 3.10–3.13 + macOS.
+- **Built:** every command in M2 plus `info`, `video`, `-x`, `serve`/client mode, and `tai agent` with tools, viewer, media, web, MCP, skills, `/tiiny`, phased work (M9) and compaction. 431 unit tests pass (benchmark tests are on the `benchmarks` branch) (no device needed), also in CI on Python 3.10–3.13 + macOS.
 - **Checked live:** all seven original models, plus `tai info`, `tai video` and `-x` (2026-11-08/09). Results and timings are in the cards (device-api, agent). The user has used `tai agent` (the 2026-11-09 thinking-label report), but the M6 live-run item is still open.
 - **Not run live yet:** the agent's trusted mode, sandbox and background jobs (2026-12-11), `tai music` (any model), everything from TiinyOS 1.1.1 (see below), `tai rm` deleting a real model (only the refusals and an unknown id), `tai update` through the CLI (the same calls were run by hand on Kokoro-82M, 2026-11-20), phased work, compaction, and the `video` tool inside the TUI.
 - **Device, 2026-11-15:** Qwen3.6-35B-A3B-Turbo and Qwen3.8-27B loaded (98%); `default.agent` is Qwen3.6-35B-A3B-Turbo (set 2026-11-16). Tool-capable chat models: those two, Qwen3.6-35B-A3B, Qwen3.8-27B-heretic-ara-Turbo (59%), Qwen3-Coder-Next (94%, 131K). Writing speed, thinking off, short prompt: Qwen3.6-35B-A3B-Turbo 47 tok/s, Qwen3.8-27B 19 tok/s. Don't reload the coder model unasked; a live run may unload the user's models.
