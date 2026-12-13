@@ -179,10 +179,24 @@ class AgentRequest:
     no_save: bool = False
     think: bool | None = None  # --think/--no-think; None: agent.think, then think
     phase: bool = False  # --phase: TASK is the goal of phased work
+    split: bool = False  # --split: build TASK's wishes one at a time
 
     @property
     def text(self) -> str | None:
         return " ".join(self.task) or None
+
+    def check(self) -> None:
+        """--phase and --split start something new with TASK."""
+        if not (self.phase or self.split):
+            return
+        option = "--phase" if self.phase else "--split"
+        if self.phase and self.split:
+            raise click.UsageError("Use either --phase or --split.")
+        if not self.text:
+            raise click.UsageError(f'{option} needs a TASK, e.g. tai agent {option} "add shell completion"')
+        if self.resume or self.cont:
+            raise click.UsageError(f"{option} starts something new; leave out -r and -c. "
+                                   "(/phase resume inside the agent continues phased work.)")
 
     @property
     def session(self) -> SessionRef:

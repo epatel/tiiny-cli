@@ -1,6 +1,6 @@
 # agent-context
 
-How `tai agent` copes with the model's small, fixed context window (`Model.context`, from the catalog's `context_window`): phased work, where each phase starts with a fresh context, and compaction, which replaces a long conversation with a summary. Both sit on top of the UI-independent loop in `agent/loop.py`, which reports context use through `Usage` events (`Agent.tokens`).
+How `tai agent` copes with the model's small, fixed context window (`Model.context`, from the catalog's `context_window`): phased work, where each phase starts with a fresh context, building a request one wish at a time, and compaction, which replaces a long conversation with a summary. All sit on top of the UI-independent loop in `agent/loop.py`, which reports context use through `Usage` events (`Agent.tokens`).
 
 ## Phased work (`agent/phases.py`)
 
@@ -13,6 +13,14 @@ How `tai agent` copes with the model's small, fixed context window (`Model.conte
 - Context budget (`loop.Budget`, only during phased work): after a step with tool calls, at 80% of `AgentConfig.context_window` the loop appends one user message asking the model to write its notes and call `phase_done`; at 95% it ends the turn with `TurnEnd("context_full")`. With a budget set, `max_steps` is not counted, so only the context ends a phase. The TUI then offers `/phase redo` (fresh context, the files stay).
 - TUI: after `phase_done`, `PhaseGateScreen` asks y / a (always, this run: `PhaseRunner.auto`) / n before starting the next phase; `/phase next` starts it later. `/phase next` refuses while the current phase is still in progress in this context (`in_progress`). The title shows `phase 2/4 · plan`. Each phase is saved as its own agent session named after it (`AppInfo.on_new_context`, set in `command.py`). `/phase resume` re-attaches the newest `state.json` in this folder and starts its current phase fresh.
 - Tests: `tests/test_agent_phases.py` (budget, end_turn, auto_allow, runner, and the TUI flow with the gate).
+
+## One wish at a time (`agent/split.py`, `agent/split_ui.py`)
+
+- `/split <request>` or `tai agent --split`: `Splitter.propose` asks for the wishes, `WishesScreen` lets the user edit the list (Ctrl+S builds, Esc cancels), then each wish is the first message of an empty conversation (`begin` → `Agent.clear`, a saved session per wish). The whole request stays in the system prompt (`SYSTEM`). `start_phases` is taken away meanwhile; `stop` puts everything back.
+- **The split is asked on the side**: a second `Agent` with its own system prompt and no tools. With the coding agent's prompt and tools, Qwen4 summarised or repeated the request (2026-12-13).
+- After a wish: the next one starts by itself when the turn ended `done` and the reply doesn't end with a question (`Splitter.asking`); anything else pauses. A message typed during the pause goes to the same conversation, and its end counts as the wish's end.
+- Why it is this plain (booking task, Qwen4-35B, Dec 2026; one task, few runs): one wish at a time passed as many hidden checks as one go (17/21/21 and 24/17/18 of 33) in ~27 instead of 5–16 min, but a blind Claude review preferred it in all 9 pairs (tests, no silent wrong results). A list of worked-out rules (11, 20, 13) and tests written first made it worse, a last pass over the whole gained nothing. Loose tests do harm: the builder stops as soon as they pass.
+- Not resumable after quitting. Tests: `tests/test_agent_split.py`.
 
 ## Compaction (`agent/compact.py`)
 

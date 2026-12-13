@@ -151,6 +151,7 @@ tai agent -c                       # continue the latest session here (-r ID: an
 tai agent -m qwen3.6 --no-think    # pick the model, reasoning off
 tai agent --no-save                # leave no session or prompt history behind
 tai agent --phase "add shell completion"   # phased work on a larger task (below)
+tai agent --split "people need to cancel, and …"   # build a request's wishes one at a time (below)
 ```
 
 **Permissions.** Reading never asks, and neither do edits inside the project, except files that make other programs run code later (git hooks and config, `.mcp.json`, `.claude/`, `.vscode/`); the sandbox blocks commands from changing those too. On macOS commands run sandboxed (they may write only in the project, temp folders, caches and tai's data folder) and don't ask either, except those that reach out or drive the device (`git push`, `ssh`, `sudo`, `gh`, `tai`, `curl … | sh`, …). Everything else asks with a small dialog showing the diff or command: **y** yes, **a** always (this session), **n** no. A command the sandbox blocks can be rerun unsandboxed, which asks. Protected files, unsandboxed runs and the commands listed above ask every time: *always* never covers them. The command list catches the usual spellings, not every disguise, and the sandbox doesn't limit network access. Web searches and page fetches ask too; writes outside the project ask every time. Without sandbox-exec (Linux) commands ask as before; `tai config set agent.permissions ask` makes every edit and command ask.
@@ -162,6 +163,7 @@ tai agent --phase "add shell completion"   # phased work on a larger task (below
 | Command | What it does |
 |---|---|
 | `/phase start <goal>` | Phased work on a larger task (below). `/phase` shows the phases; `/phase help` lists the rest |
+| `/split <request>` | Build a request's wishes one at a time (below); `/split help` lists the rest |
 | `/compact [focus]` | Summarise the conversation to free context; the focus says what to keep in detail |
 | `/think on\|off` | Reasoning on or off from the next step |
 | `/recheck on\|off` | The requirements check before a turn ends, for this run |
@@ -172,6 +174,8 @@ tai agent --phase "add shell completion"   # phased work on a larger task (below
 | `/clear`, `/help`, `/exit` | Forget the conversation, show keys and commands, quit |
 
 Enter sends; Ctrl+J, Alt+Enter or `\` then Enter adds a new line. ↑/↓ recall earlier prompts. Esc interrupts. The status line shows what the agent is doing and how full the context is (e.g. `13K / 131K tokens (10%)`).
+
+**One wish at a time.** For a request that asks for several things, `/split <request>` (or `tai agent --split "<request>"`) first lists the separate wishes in your own words. Change, move, add or delete lines, then Ctrl+S builds them one at a time, each in a fresh conversation that also sees the whole request. It pauses when a wish ends with a question, an error or Esc; answer, or use `/split next`, `/split redo` or `/split stop`. In our tests on one task with Qwen4-35B this took about three times as long as giving the whole request at once, but the programs were better tested and made fewer silent mistakes. The list is kept only while the agent runs.
 
 **Phased work.** `/phase start <goal>` (or `tai agent --phase "<goal>"`) splits a larger task into focused phases. If you give the agent a big task as a normal prompt, it may offer to switch to phased work itself; you're asked first, and the conversation so far is passed on as background. Each phase starts with a fresh context, so it can use the whole context window for one thing. The first two are fixed: **explore** (read the code, write notes) and **plan** (write `plan.md` and define the remaining phases, e.g. build a test tool, write tests, implement, verify). Phases pass work on through files in `.tai/work/<date>-<task>/` (`plan.md`, `notes/`, `tools/`, `tests/`) and a short handoff; writing in that folder needs no permission. After each phase the agent asks whether to start the next one (**a** stops asking). If a phase fills 80% of the context it is told to write its notes and finish; at 95% it stops, and `/phase redo` restarts it fresh with its files kept. `/phase resume` continues the latest task in the folder, and `/phase stop` leaves phased mode. The work folder stays in the project, so you can read it or commit it.
 

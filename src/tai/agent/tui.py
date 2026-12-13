@@ -35,6 +35,7 @@ from tai.agent.device import MUTATING, DeviceCommands
 from tai.models import short_tokens
 from tai.agent.history import PromptHistory
 from tai.agent.phases import PhaseRunner
+from tai.agent.split_ui import SplitControl
 from tai.agent.tools import Preview, Tool, ToolError
 from tai.client import TiinyError
 from tai.loader import LoadCancelled, ModelLoader
@@ -43,7 +44,7 @@ from tai.models import ResolveError
 RESULT_PREVIEW = 3000  # characters of a tool result shown when expanded
 
 HELP = """**Keys:** Enter send · Ctrl+J, Alt+Enter or `\\` then Enter for a new line · ↑/↓ earlier prompts · drag to select, Ctrl+C copy · Esc interrupt · Ctrl+C (nothing selected) quit
-**Commands:** `/tiiny` manage the device (`/tiiny help`) · `/think on|off` reasoning from the next request · `/recheck on|off` check the work against the task's requirements before finishing · `/phase start <goal>` phased work (`/phase help`) · `/compact [focus]` summarise the conversation to free context · `/clear` forget the conversation · `/view` open the browser viewer · `/skills` · `/mcp` · `/jobs [stop N]` background commands · `/<skill> [task]` use a skill · `/help` · `/exit`
+**Commands:** `/tiiny` manage the device (`/tiiny help`) · `/think on|off` reasoning from the next request · `/recheck on|off` check the work against the task's requirements before finishing · `/split <request>` build a request's wishes one at a time (`/split help`) · `/phase start <goal>` phased work (`/phase help`) · `/compact [focus]` summarise the conversation to free context · `/clear` forget the conversation · `/view` open the browser viewer · `/skills` · `/mcp` · `/jobs [stop N]` background commands · `/<skill> [task]` use a skill · `/help` · `/exit`
 Edits inside the project and sandboxed commands (they may write only in the project, temp and caches) run without asking; anything else asks: **y** yes · **a** always (this session) · **n** no. `tai config set agent.permissions ask` asks for every change."""
 
 PHASE_HELP = """**Phased work** — each phase starts with a fresh context and works from `.tai/work/<task>/` (plan.md, notes, tools, tests) and the earlier phases' handoffs. It starts with explore and plan; the plan defines the rest.
@@ -73,6 +74,14 @@ class OnOff(Enum):
 
 
 @dataclass
+class FreshStart:
+    """The start of a conversation of its own: a phase or a wish."""
+    name: str  # of the saved session
+    prompt: str
+    shown: str  # in the log, instead of the prompt
+
+
+@dataclass
 class AppInfo:
     title: str  # top bar: model, folder, session
     initial: str | None = None  # task to send on start
@@ -84,8 +93,9 @@ class AppInfo:
     on_prompt: Callable[[str], None] = lambda text: None  # saves a typed prompt to the history
     context_window: int = 0  # the agent model's context size in tokens; 0 if unknown
     can_think: bool = False  # the model's thinking can be switched (/think)
-    on_new_context: Callable[[str], None] = lambda label: None  # a phase starts: save it as a new session
+    on_new_context: Callable[[str], None] = lambda label: None  # a phase or wish starts: save it as a new session
     phase_goal: str | None = None  # `tai agent --phase TASK`: start phased work on this goal
+    split: str | None = None  # `tai agent --split TASK`: build its wishes one at a time
 
 
 class ConfirmScreen(ModalScreen[bool]):
@@ -296,7 +306,8 @@ class AgentApp(App):
     Collapsible { border: none; padding: 0; margin: 0 0 0 2; }
     #status { height: 1; padding: 0 1; color: $text-muted; }
     #prompt { height: auto; max-height: 12; margin: 0 1; }
-    ConfirmScreen, PhaseGateScreen { align: center middle; }
+    ConfirmScreen, PhaseGateScreen, WishesScreen { align: center middle; }
+    #wishes { height: auto; max-height: 20; }
     PermissionScreen { align: center bottom; }
     #permission { width: 100%; height: auto; max-height: 85%; border: round $warning; background: $surface;
                   padding: 0 1; }
@@ -324,6 +335,7 @@ class AgentApp(App):
         self.tokens = 0  # context used by the last model request (0 until the first one)
         agent.reload_model = self._reload_agent_model
         self.phases = PhaseRunner(agent, agent.config.ctx.root)
+        self.split = SplitControl(self)
 
     # -- clipboard -------------------------------------------------------
     async def action_copy_or_quit(self) -> None:
@@ -360,6 +372,8 @@ class AgentApp(App):
         self.query_one("#prompt", PromptArea).focus()
         if self.info.phase_goal:
             self._phase_start(self.info.phase_goal)
+        elif self.info.split:
+            self.split.propose(self.info.split)
         elif self.info.initial:
             self._submit(self.info.initial)
 
@@ -431,11 +445,11 @@ class AgentApp(App):
             cmd, _, arg = text[1:].partition(" ")
             self._command(cmd, arg.strip())
             return
-        if self._refuse_busy():
+        if self.refuse_busy():
             return
         self._start_turn(text)
 
-    def _refuse_busy(self) -> bool:
+    def refuse_busy(self) -> bool:
         if self.busy or self.device_busy:
             msg = "Still working — press Esc to interrupt first." if self.busy else "Wait for /tiiny to finish."
             self.notify(msg, severity="warning")
@@ -451,21 +465,14 @@ class AgentApp(App):
 
     def _command(self, cmd: str, arg: str) -> None:
         actions = {"exit": self.action_quit, "quit": self.action_quit, "q": self.action_quit,
-                   "clear": self.action_clear, "help": lambda: self._note(HELP),
+                   "clear": self.action_clear, "help": lambda: self.note(HELP),
                    "skills": self._list_skills, "mcp": self._list_servers, "view": self._view,
-                   "jobs": lambda: self._jobs_cmd(arg)}
+                   "jobs": lambda: self._jobs_cmd(arg), "tiiny": lambda: self._tiiny(arg),
+                   "think": lambda: self._think_cmd(OnOff.parse(arg)),
+                   "recheck": lambda: self._recheck_cmd(OnOff.parse(arg)), "phase": lambda: self._phase_cmd(arg),
+                   "split": lambda: self.split.command(arg), "compact": lambda: self._compact_cmd(arg)}
         if cmd in actions:
             actions[cmd]()
-        elif cmd == "tiiny":
-            self._tiiny(arg)
-        elif cmd == "think":
-            self._think_cmd(OnOff.parse(arg))
-        elif cmd == "recheck":
-            self._recheck_cmd(OnOff.parse(arg))
-        elif cmd == "phase":
-            self._phase_cmd(arg)
-        elif cmd == "compact":
-            self._compact_cmd(arg.strip())
         elif cmd in dict(self.info.skills):
             self._submit(f"Use the `{cmd}` skill." + (f" {arg}" if arg else ""))
         else:
@@ -480,10 +487,10 @@ class AgentApp(App):
     def _title(self) -> str:
         mode = self.thinking
         title = self.info.title + ("" if mode is None else f" · thinking {'on' if mode else 'off'}")
-        label = self.phases.label() if self.phases.active else ""
+        label = self.phases.label() if self.phases.active else self.split.splitter.label()
         return title + (f" · {label}" if label else "")
 
-    def _update_title(self) -> None:
+    def update_title(self) -> None:
         self.query_one("#title", Static).update(self._title())
 
     def _think_cmd(self, switch: OnOff | None) -> None:
@@ -496,7 +503,7 @@ class AgentApp(App):
         else:
             extra = self.agent.config.extra
             extra["chat_template_kwargs"] = {**extra.get("chat_template_kwargs", {}), "enable_thinking": switch is OnOff.ON}
-            self._update_title()
+            self.update_title()
             when = " from the next step" if self.busy else ""
             self.notify(f"Thinking {switch.value}{when} (this run; `tai config set agent.think` for the default).")
 
@@ -510,7 +517,7 @@ class AgentApp(App):
 
     # -- compaction ------------------------------------------------------
     def _compact_cmd(self, focus: str) -> None:
-        if self._refuse_busy():
+        if self.refuse_busy():
             return
         if self.phases.active:
             self.notify("Phases don't compact: each starts fresh (/phase redo restarts this one).", severity="warning")
@@ -539,40 +546,43 @@ class AgentApp(App):
     # -- phased work -----------------------------------------------------
     def _phase_cmd(self, arg: str) -> None:
         sub, _, rest = arg.strip().partition(" ")
-        handlers = {"": self._phase_status, "status": self._phase_status, "help": lambda: self._note(PHASE_HELP),
+        handlers = {"": self._phase_status, "status": self._phase_status, "help": lambda: self.note(PHASE_HELP),
                     "start": lambda: self._phase_start(rest.strip()), "next": self._phase_next,
                     "redo": self._phase_begin, "resume": self._phase_resume, "stop": self._phase_stop}
         handler = handlers.get(sub)
         if handler is None:
             self.notify(f"Unknown: /phase {sub} — try /phase help", severity="warning")
-        elif sub in ("", "status", "help") or not self._refuse_busy():
+        elif sub in ("", "status", "help") or not self.refuse_busy():
             handler()
 
     def _phase_status(self) -> None:
-        self._note(self.phases.status() if self.phases.active else
+        self.note(self.phases.status() if self.phases.active else
                    "No phased work running. `/phase start <goal>` or `/phase resume`.\n\n" + PHASE_HELP)
 
     def _phase_start(self, goal: str, background: str = "") -> None:
         if not goal:
             self.notify("Usage: /phase start <goal>", severity="warning")
             return
+        if self.split.splitter.active:
+            self.notify("Wishes are being built one at a time: /split stop first.", severity="warning")
+            return
         work = self.phases.start(goal, background)
-        self._note(f"Phased work in `{self.phases.rel(work.folder)}/`\n\n{self.phases.status()}")
+        self.note(f"Phased work in `{self.phases.rel(work.folder)}/`\n\n{self.phases.status()}")
         self._phase_begin()
 
     def _phase_resume(self) -> None:
         if self.phases.resume() is None:
-            self._note("No phased work in `.tai/work/` here. Start with `/phase start <goal>`.")
+            self.note("No phased work in `.tai/work/` here. Start with `/phase start <goal>`.")
             return
-        self._note(self.phases.status())
+        self.note(self.phases.status())
         self._phase_next()
 
     def _phase_next(self) -> None:
         if not self.phases.active:
-            self._note("No phased work running. `/phase start <goal>` or `/phase resume`.")
+            self.note("No phased work running. `/phase start <goal>` or `/phase resume`.")
             return
         if self.phases.in_progress():
-            self._note(f"Phase **{self.phases.work.current.name}** isn't finished. Ask the agent to finish it (it calls "
+            self.note(f"Phase **{self.phases.work.current.name}** isn't finished. Ask the agent to finish it (it calls "
                        "`phase_done`), or `/phase redo` to restart it with a fresh context.")
             return
         self._phase_begin()
@@ -580,41 +590,44 @@ class AgentApp(App):
     def _phase_begin(self) -> None:
         """Start the current phase with a fresh context (also /phase redo)."""
         if not self.phases.active:
-            self._note("No phased work running. `/phase start <goal>` or `/phase resume`.")
+            self.note("No phased work running. `/phase start <goal>` or `/phase resume`.")
             return
         try:
             prompt = self.phases.begin()
         except ToolError as e:
-            self._note(str(e))
+            self.note(str(e))
             return
         label, phase = self.phases.label(), self.phases.work.current
-        self.info.on_new_context(f"{label} — {self.phases.work.goal}")
+        self.new_context(FreshStart(f"{label} — {self.phases.work.goal}", prompt, f"{label}: {phase.goal}"))
+
+    def new_context(self, start: FreshStart) -> None:
+        self.info.on_new_context(start.name)
         self.tokens = 0
-        self._update_title()
-        self._start_turn(prompt, shown=f"▶ {label}: {phase.goal}")
+        self.update_title()
+        self._start_turn(start.prompt, shown=f"▶ {start.shown}")
 
     def _phase_stop(self) -> None:
         if self.phases.active:
             folder = self.phases.rel(self.phases.work.folder)
             self.phases.stop()
-            self._update_title()
-            self._note(f"Left phased mode. The work stays in `{folder}/` (`/phase resume` to continue).")
+            self.update_title()
+            self.note(f"Left phased mode. The work stays in `{folder}/` (`/phase resume` to continue).")
 
     def _phase_after_turn(self, reason: str) -> None:
         """A turn ended during phased work: offer the next phase, or say why the phase stopped."""
         if reason == "context_full":
-            self._note("The phase stopped with the context nearly full. Its files stay: `/phase redo` "
+            self.note("The phase stopped with the context nearly full. Its files stay: `/phase redo` "
                        "restarts it with a fresh context, or tell the agent what to do.")
             return
         if reason != "phase_done":
             return
         done = next(p for p in reversed(self.phases.work.phases) if p.status == "done")
-        self._update_title()
+        self.update_title()
         nxt = self.phases.work.current
         if nxt is None:
-            self._note(f"**All phases done.**\n\n{self.phases.status()}")
+            self.note(f"**All phases done.**\n\n{self.phases.status()}")
             return
-        self._note(f"**Phase {done.name} done.** Next: **{nxt.name}** — {nxt.goal}")
+        self.note(f"**Phase {done.name} done.** Next: **{nxt.name}** — {nxt.goal}")
         if self.phases.auto:
             self._phase_begin()
         else:
@@ -655,24 +668,24 @@ class AgentApp(App):
 
     def _device_done(self, markdown: str) -> None:
         self.device_busy = False
-        self._note(markdown)
+        self.note(markdown)
         if self.busy:
             self._busy("working…")
         else:
             self._status("ready")
 
-    def _note(self, markdown: str) -> None:
+    def note(self, markdown: str) -> None:
         self._add(MessageView(markdown, classes="assistant"))
 
     def _view(self) -> None:
         if self.info.open_viewer is None:
             self.notify("No viewer in this session.", severity="warning")
             return
-        self._note(f"Viewer: {self.info.open_viewer()}  (images, audio, 3D and questions from the agent show up there)")
+        self.note(f"Viewer: {self.info.open_viewer()}  (images, audio, 3D and questions from the agent show up there)")
 
     def _list_skills(self) -> None:
         rows = [f"- **{name}** — {desc}" for name, desc in self.info.skills]
-        self._note("**Skills** (`/<name> [task]` to use one)\n\n" + "\n".join(rows) if rows else
+        self.note("**Skills** (`/<name> [task]` to use one)\n\n" + "\n".join(rows) if rows else
                    "No skills found in `.claude/skills/`, `~/.claude/skills/` or `~/.config/tai/skills/`.")
 
     def _jobs_cmd(self, arg: str) -> None:
@@ -681,15 +694,26 @@ class AgentApp(App):
         job = _job_to_stop(jobs, arg)
         if job is not None:
             job.stop()
-            self._note(f"Stopped {job.describe()}")
+            self.note(f"Stopped {job.describe()}")
             return
         rows = [f"- {line}" for line in jobs.listing().splitlines()]
-        self._note("**Jobs**\n\n" + "\n".join(rows) + "\n\n`/jobs stop N` stops one; all stop when you exit.")
+        self.note("**Jobs**\n\n" + "\n".join(rows) + "\n\n`/jobs stop N` stops one; all stop when you exit.")
 
     def _list_servers(self) -> None:
         rows = [f"- {line}" for line in self.info.servers]
-        self._note("**MCP servers**\n\n" + "\n".join(rows) if rows else
+        self.note("**MCP servers**\n\n" + "\n".join(rows) if rows else
                    "No MCP servers configured (`.mcp.json` or `~/.config/tai/mcp.json`).")
+
+    # -- one wish at a time (split_ui) --------------------------------------
+    def start_split(self) -> None:
+        self._add(Static(Text(f"› /split {self.split.splitter.request}"), classes="user"))
+        self.busy = True
+        self._busy("splitting the request into wishes…")
+        self.run_split()
+
+    @work(thread=True, exclusive=True, exit_on_error=False)
+    def run_split(self) -> None:
+        self._pump(self.split.splitter.propose)
 
     # -- agent thread ------------------------------------------------------
     @work(thread=True, exclusive=True, exit_on_error=False)
@@ -822,6 +846,8 @@ class AgentApp(App):
             self._phase_after_turn(ev.reason)
         elif ev.reason == "start_phases" and self.phases.requested is not None:
             self._phase_start(*self.phases.take_request())
+        else:
+            self.split.after_turn(ev.reason)
 
     # -- actions ---------------------------------------------------------
     def action_interrupt(self) -> None:
