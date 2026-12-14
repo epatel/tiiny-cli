@@ -115,7 +115,8 @@ class Splitter:
         """A fresh conversation for the next wish (or the same one ``again``); returns its prompt."""
         self.at = max(self.at, 1) if again else self.at + 1
         self.agent.clear()
-        return self.wishes[self.at - 1]
+        self.agent.nudges.wish = self.wishes[self.at - 1]
+        return self.agent.nudges.wish
 
     @property
     def last(self) -> bool:
@@ -132,6 +133,7 @@ class Splitter:
         if not self.active:
             return
         self.active = False
+        self.agent.nudges.wish = ""
         self.agent.config.system = self._system
         if self._offer is not None:
             self.agent.config.tools["start_phases"] = self._offer

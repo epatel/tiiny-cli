@@ -221,7 +221,7 @@ Each phase sees only the work folder and the handoffs, never the earlier convers
 
 **Requirements check.** When a turn that changed files is about to end, the agent gets the task back as a numbered list of requirements, rereads its changes, marks each one ok or missing, and fixes what's missing. In benchmarks this cut missed explicit requirements (such as "round per line" or "call `clock.now()` through the module") from 5 of 9 runs to none, for about 20% more model calls. `/recheck off` or `tai config set agent.recheck off` turns it off.
 
-**Step limit.** One prompt may lead to many model calls (read, edit, run, read again). After 200 calls in one turn the agent pauses with "step limit reached"; type `continue` to carry on in the same conversation. `tai config set agent.max_steps 400` changes the limit, and `off` removes it. Phased work has no step limit: the context budget ends each phase.
+**Step limit.** One prompt may lead to many model calls (read, edit, run, read again). After 200 calls in one turn the agent pauses with "step limit reached"; type `continue` to carry on in the same conversation. `tai config set agent.max_steps 400` changes the limit, and `off` removes it. Phased work has no step limit: the context budget ends each phase. It also stops when the model runs the same check six times with the same result and no edit in between; `continue` works there too.
 
 **Media and the viewer.** The agent can make images (`image` tool) and short video clips (`video`, several minutes each). Results, and questions with choices, open in a local browser page. When a model doesn't fit next to the agent's own, it asks before unloading anything and reloads the agent's model afterwards.
 

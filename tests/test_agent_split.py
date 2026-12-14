@@ -1,6 +1,7 @@
 """One wish at a time: splitting a request, the fresh conversation per wish, and /split in the TUI."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -9,12 +10,14 @@ from test_agent_tui import send, texts, wait_until
 from textual.widgets import TextArea
 
 from tai import cli as cli_mod
+from tai.agent.command import SessionSink
 from tai.agent.loop import Agent, AgentConfig, Decision, TurnEnd
 from tai.agent.split import Splitter, parse, reworded
 from tai.agent.split_ui import WishesScreen
 from tai.agent.tools import ToolContext
 from tai.agent.tui import AgentApp, AppInfo
 from tai.client import TiinyError
+from tai.db import Store
 
 REQUEST = "add a cancel command. then `bill Anna` should show a total"
 
@@ -89,13 +92,14 @@ def test_each_wish_starts_fresh_and_sees_the_whole_request(tmp_path):
     splitter = asked(agent)
     splitter.start(["one", "two"])
     assert REQUEST in agent.config.system and "start_phases" not in agent.config.tools
-    assert splitter.begin() == "one"
+    assert splitter.begin() == "one" and agent.nudges.wish == "one"
     agent.messages.append({"role": "user", "content": "one"})
     assert splitter.begin(again=True) == "one" and agent.messages == []
     assert splitter.begin() == "two" and splitter.last and splitter.label() == "wish 2/2"
     assert splitter.status() == "- ✓ one\n- ▶ two"
     splitter.stop()
     assert agent.config.system == "SYS" and agent.config.tools["start_phases"] is offer and splitter.label() == ""
+    assert agent.nudges.wish == ""
 
 
 @pytest.mark.parametrize("reply, asking", [("Done.", False), ("Which **room?**", True), ("Why? Because. Done", False)])
@@ -174,3 +178,12 @@ def test_tui_redo_next_and_stop(tmp_path):
 def test_cli_refuses_what_does_not_fit(args, message):
     result = CliRunner().invoke(cli_mod.cli, ["agent", *args])
     assert result.exit_code == 2 and message in result.output
+
+
+def test_building_the_same_wish_again_gets_a_session_name_of_its_own(tmp_path):
+    store = Store(tmp_path / "t.db")
+    sink = SessionSink(store, SimpleNamespace(model=SimpleNamespace(id="m"), root=tmp_path, sid=0))
+    for _ in range(3):
+        sink.new("wish 1/2 — " + "x" * 200)
+    names = [row["name"] for row in store.sessions()]
+    assert len(set(names)) == 3 and all(name.startswith("wish 1/2 — x") for name in names)

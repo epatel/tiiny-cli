@@ -67,7 +67,10 @@ class SessionSink:
 
     def new(self, name: str, messages: list[dict] = ()) -> None:
         self.sid = self.store.create_agent_session(self.s.model.id, str(self.s.root))
-        self.store.update_session(self.sid, name=name[:120])
+        name = name[:120]
+        if self.store.find_session(name) is not None:  # built again (redo, or the same request): names are unique
+            name = f"{name[:100]} (session {self.sid})"
+        self.store.update_session(self.sid, name=name)
         for msg in messages:
             self.save(msg)
 

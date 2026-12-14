@@ -1,9 +1,10 @@
-"""The loop's nudges: continue after an announced-but-not-done reply, a note in fix loops."""
+"""The loop's nudges: continue after an announced-but-not-done reply, a note in fix loops, repeated checks."""
 
 import pytest
 
 from tai.agent.loop import Notice, TurnEnd
 from tai.agent.nudges import CONTINUE, FIX_LOOP, MAX_CONTINUES, Nudges, announces
+from tai.agent.repeats import ASK_AT, STOP_AT, Repeats
 from test_agent_loop import make, project, text_reply, tool_reply  # noqa: F401 (fixture)
 
 
@@ -127,3 +128,77 @@ def test_recheck_is_on_by_default_and_can_be_switched_off(project):
     agent.config.recheck = False
     list(agent.run(TASK))
     assert len(client.requests) == 2
+
+
+def _check(label):
+    """One run as seen live: the label changes, the check doesn't."""
+    return f'python3 todo.py done 999; echo "{label}: $?"', f"exit code 0\nError: task 999 not found\n{label}: 1"
+
+
+def test_the_same_check_with_other_labels_gets_one_question_then_is_stuck():
+    nudges = Nudges()
+    nudges.new_turn("task")
+    asked = []
+    for label in ("exit", "EXIT", "---exit", "FINAL", "X", "Z")[:STOP_AT]:
+        assert not nudges.repeats.stuck
+        command, result = _check(label)
+        assert nudges.after_tool("bash", {"command": command}, result) == result
+        asked.append(nudges.after_step() is not None)
+    assert asked == [n == ASK_AT for n in range(1, STOP_AT + 1)] and nudges.repeats.stuck
+    nudges.new_turn("continue")
+    assert not nudges.repeats.stuck
+
+
+def test_redirects_do_not_make_it_another_check():
+    repeats = Repeats()
+    command, result = _check("exit")
+    repeats.ran(command, result)
+    repeats.ran(command.replace("999;", "999 2>&1;"), result)
+    assert repeats.count == 2
+
+
+def test_alternating_checks_and_timings_are_repeats_too():
+    repeats = Repeats()
+    for n in range(ASK_AT):
+        repeats.ran("ls", "exit code 0\na.py")
+        repeats.ran("pytest -q", f"exit code 0\n3 passed in 0.0{n}s")
+    assert repeats.count == ASK_AT and "Fix it." in repeats.message("Fix it.") and repeats.message("Fix it.") is None
+
+
+@pytest.mark.parametrize("command, result", [
+    ("python3 todo.py done 998", "exit code 0\nsame"),  # another check
+    ("python3 todo.py done 999", "exit code 0\nnew"),  # another result
+    ("sleep 2; curl localhost", "exit code 0\nsame")])  # waiting
+def test_what_is_not_a_repeat(command, result):
+    repeats = Repeats()
+    repeats.ran("python3 todo.py done 999" if "curl" not in command else command, "exit code 0\nsame")
+    repeats.ran(command, result)
+    assert repeats.count < 2
+
+
+def test_an_edit_in_between_starts_the_count_again():
+    nudges = Nudges()
+    nudges.new_turn("task")
+    command, result = _check("exit")
+    for _ in range(STOP_AT):
+        nudges.after_tool("bash", {"command": command}, result)
+        nudges.after_tool("edit", {"path": "todo.py"}, "ok")
+    assert not nudges.repeats.stuck
+
+
+def test_the_loop_ends_the_turn_when_the_check_is_only_repeated(project):
+    calls = [tool_reply("bash", {"command": f"echo {n}$((1)) ; true"}, call_id=f"c{n}") for n in "abcdefgh"]
+    agent, client, _ = make(project, *calls)
+    assert list(agent.run("Try it."))[-1] == TurnEnd("repeating")
+    assert len(client.requests) == STOP_AT and agent.messages[-1]["role"] == "tool"
+    assert "The task:\nTry it." in client.requests[ASK_AT]["messages"][-1]["content"]
+
+
+def test_a_wish_of_one_sentence_is_checked_with_what_the_user_answered():
+    nudges = Nudges(wish="Bill Anna")
+    for answer, items in (("Bill Anna", ["1. Bill Anna"]), ("by number", ["1. Bill Anna"]),
+                          ("Use the number, not the name.", ["1. Bill Anna", "2. Use the number, not the name."])):
+        nudges.new_turn(answer)
+        assert nudges.before_done() is None  # nothing changed
+        nudges.after_tool("write", {"path": "x"}, "ok")
+        assert nudges.before_done().splitlines()[-len(items):] == items

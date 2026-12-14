@@ -362,6 +362,10 @@ class Agent:
             return [self._end], True
         if not calls:
             return self._no_calls()
+        ask = self.nudges.after_step() if self.config.nudges else None
+        if ask is not None:
+            self._append({"role": "user", "content": ask})
+            return [Notice("The model ran the same check again and again — asked it whether the work is done")], False
         return self._budget_events()
 
     def _no_calls(self) -> tuple[list[Event], bool]:
@@ -437,6 +441,8 @@ class Agent:
         result, ok, denied = self._execute(tool, name, args)
         if self.config.nudges:
             result = self.nudges.after_tool(name, args, result)
+            if self.nudges.repeats.stuck and self._end is None:
+                self._end = TurnEnd("repeating")
         self._append({"role": "tool", "tool_call_id": call["id"], "content": result})
         yield ToolEnd(call["id"], name, result, ok, denied)
 

@@ -840,7 +840,8 @@ class AgentApp(App):
             self._add(Static(Text(f"error: {ev.error}"), classes="tool-fail"))
         notes = {"done": "ready", "interrupted": "■ interrupted — ready",
                  "max_steps": "■ stopped: step limit reached — type continue to go on", "error": "■ error — ready",
-                 "context_full": "■ stopped: context nearly full — ready"}
+                 "context_full": "■ stopped: context nearly full — ready",
+                 "repeating": "■ stopped: the agent kept repeating the same check — type continue to go on"}
         self._status(notes.get(ev.reason, "ready"))
         if self.phases.active:
             self._phase_after_turn(ev.reason)
