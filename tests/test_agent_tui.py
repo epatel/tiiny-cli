@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import os
+import signal
 
 
+import pytest
 from rich.text import Text
 from textual.widgets import Markdown as MarkdownView
 from textual.widgets import Static
@@ -590,4 +593,18 @@ def test_jobs_lists_and_stops_background_commands(tmp_path):
             assert not jobs.get(1).running
         finally:
             jobs.stop_all()
+    run(main())
+
+
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGTERM])
+def test_a_closed_terminal_or_kill_quits_and_cancels(tmp_path, sig):
+    async def main():
+        app = make_app(tmp_path)
+        cancelled = []
+        app.agent.on_cancel.append(lambda: cancelled.append(True))
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            os.kill(os.getpid(), sig)
+            await wait_until(pilot, lambda: cancelled)
+            await wait_until(pilot, lambda: app._exit)
     run(main())

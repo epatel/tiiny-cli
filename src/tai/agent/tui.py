@@ -7,7 +7,9 @@ answers. Esc interrupts the current turn; Ctrl+C copies the selection, or quits.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import signal
 import subprocess
 import sys
 import threading
@@ -366,6 +368,7 @@ class AgentApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        self._quit_on_signals()
         self._replay(self.agent.messages)
         self._status("ready")
         self.set_interval(1.0, self._render_activity)
@@ -865,6 +868,13 @@ class AgentApp(App):
         self.log_view.remove_children()
         self.tokens = 0
         self._status("conversation cleared — ready")
+
+    def _quit_on_signals(self) -> None:
+        """Closing the terminal (SIGHUP) or `kill` quits like /exit, so the running commands stop too.
+        Also when SIGHUP was ignored by whatever started us: textual would spin on the closed terminal."""
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            loop.add_signal_handler(sig, self.call_later, self.action_quit)
 
     async def action_quit(self) -> None:
         self.agent.cancel()
