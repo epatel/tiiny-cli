@@ -10,7 +10,7 @@
 
 Use every model on your [Tiiny](https://www.tiiny.ai/) from the terminal, over Wi-Fi.
 
-Latest release: [tai 0.6.1](https://github.com/epatel/tiiny-cli/releases/tag/v0.6.1) (what's in it, how to install) · [all releases](https://github.com/epatel/tiiny-cli/releases)
+Latest release: [tai 0.7.0](https://github.com/epatel/tiiny-cli/releases/tag/v0.7.0) (what's in it, how to install) · [all releases](https://github.com/epatel/tiiny-cli/releases)
 
 ```
 $ tai models
@@ -219,9 +219,13 @@ Each phase sees only the work folder and the handoffs, never the earlier convers
 
 **Compaction.** When the context reaches 85% (`tai config set agent.compact 70`, or `off`), the model summarises the conversation: task, decisions, what's done, current state, next steps. The conversation continues from that summary plus the latest messages. If it fails or you press Esc, nothing changes. The full conversation stays saved as its own session.
 
-**Requirements check.** When a turn that changed files is about to end, the agent gets the task back as a numbered list of requirements, rereads its changes, marks each one ok or missing, and fixes what's missing. In benchmarks this cut missed explicit requirements (such as "round per line" or "call `clock.now()` through the module") from 5 of 9 runs to none, for about 20% more model calls. `/recheck off` or `tai config set agent.recheck off` turns it off.
+**Requirements check.** When a turn that changed files is about to end, the agent gets the task back as a numbered list of requirements, rereads its changes, marks each one ok or missing, and fixes what's missing. In benchmarks this cut missed explicit requirements (such as "round per line" or "call `clock.now()` through the module") from 5 of 9 runs to none, for about 20% more model calls. `/recheck off` or `tai config set agent.recheck off` turns it off. A single-sentence task isn't checked, except as a wish in `/split`.
 
-**Step limit.** One prompt may lead to many model calls (read, edit, run, read again). After 200 calls in one turn the agent pauses with "step limit reached"; type `continue` to carry on in the same conversation. `tai config set agent.max_steps 400` changes the limit, and `off` removes it. Phased work has no step limit: the context budget ends each phase. It also stops when the model runs the same check six times with the same result and no edit in between; `continue` works there too.
+**Step limit.** One prompt may lead to many model calls (read, edit, run, read again). After 200 calls in one turn the agent pauses with "step limit reached"; type `continue` to carry on in the same conversation. `tai config set agent.max_steps 400` changes the limit, and `off` removes it. Phased work has no step limit: the context budget ends each phase.
+
+**Repeated checks.** When the model runs the same check three times with the same result and no edit in between, the agent asks it whether the work is done. At six times the turn stops; `continue` works there too.
+
+**Quitting.** `/exit`, closing the terminal or `kill` ends the agent and stops the commands it left running.
 
 **Media and the viewer.** The agent can make images (`image` tool) and short video clips (`video`, several minutes each). Results, and questions with choices, open in a local browser page. When a model doesn't fit next to the agent's own, it asks before unloading anything and reloads the agent's model afterwards.
 

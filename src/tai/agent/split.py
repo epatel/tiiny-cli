@@ -53,7 +53,8 @@ def reworded(request: str, wishes: list[str]) -> list[str]:
 
 
 def _words(text: str) -> str:
-    return f" {' '.join(re.findall(r'[^\W_]+', text.lower()))} "
+    words = re.findall(r"[^\W_]+", text.lower())
+    return f" {' '.join(words)} "
 
 
 class Splitter:
