@@ -5,3 +5,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:  # one pull request: codeql-action's init and analyze only work at the same version
+      actions:
+        patterns: ["*"]
