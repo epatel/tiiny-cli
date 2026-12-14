@@ -227,7 +227,7 @@ Each phase sees only the work folder and the handoffs, never the earlier convers
 
 **Quitting.** `/exit`, closing the terminal or `kill` ends the agent and stops the commands it left running.
 
-**Media and the viewer.** The agent can make images (`image` tool) and short video clips (`video`, several minutes each). Results, and questions with choices, open in a local browser page. When a model doesn't fit next to the agent's own, it asks before unloading anything and reloads the agent's model afterwards.
+**Media and the viewer.** The agent can make images (`image` tool) and short video clips (`video`, several minutes each). Pictures, sound, video, 3D models and questions with choices open in a local browser page. Web pages and documents the agent shows wait there until you type `/view`. An HTML file it shows runs there as a real page, with the scripts, styles and images in its folder. When a model doesn't fit next to the agent's own, it asks before unloading anything and reloads the agent's model afterwards.
 
 **MCP servers and skills.** MCP servers come from the project's `.mcp.json` (Claude Code's format) and `~/.config/tai/mcp.json`. Their tools ask first unless the server marks them read-only. Skills come from `.claude/skills/`, `~/.claude/skills/` and `~/.config/tai/skills/`, so they are shared with Claude Code. `tai mcp` and `tai skills` list them; `tai agent --no-mcp` skips MCP.
 

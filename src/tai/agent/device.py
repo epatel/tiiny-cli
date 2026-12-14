@@ -12,6 +12,7 @@ from collections.abc import Callable
 from tai.client import TiinyClient
 from tai.loader import LoaderUI, ModelLoader
 from tai.models import Model, build_catalog, gigabytes, in_list_order, resolve
+from tai.top import Poller, Sample
 
 GB = 1024 ** 3
 MUTATING = {"load", "unload", "restart", "shutdown"}  # only while the agent is idle
@@ -24,8 +25,11 @@ HELP = """**/tiiny** — manage the device
 - `/tiiny restart` · `/tiiny shutdown` — reboot or power off the device (asks first)"""
 
 
-def _pct(used: float, total: float) -> str:
-    return f"{used / total:.0%}" if total else "?"
+def _usage(s: Sample) -> str:
+    """CPU, memory and disk; sizes only when the device reports them."""
+    memory = f"{s.mem:.0f}%" + (f" of {s.mem_total / GB:.0f} GB" if s.mem_total else "")
+    disk = f" · Disk: {s.disk_used / GB:.0f} of {s.disk_total / GB:.0f} GB" if s.disk_total else ""
+    return f"- CPU: {s.cpu:.0f}% avg · Memory: {memory}{disk}"
 
 
 class DeviceCommands:
@@ -59,19 +63,16 @@ class DeviceCommands:
         return HELP
 
     def status(self, _arg: str = "") -> str:
-        npu, sys = self.client.npu(), self.client.sys_status()
+        npu, sample = self.client.npu(), Poller(self.client, 0).read()
         info = self.client.device_info()
         loaded = [m for m in self.catalog() if m.loaded]
-        mem, disk = sys.get("memory", {}), sys.get("disk", {})
-        cores = sys.get("cpu", {}).get("per_core_percent") or [0]
+        system = info.get("tiiny_os")  # not reported since the update of 2026-11-28
+        about = ", ".join(filter(None, [info.get("device_model_name"), system and f"TiinyOS {system}"]))
         lines = [
-            f"**{info.get('device_name', 'Tiiny')}** ({info.get('device_model_name', '')}, "
-            f"TiinyOS {info.get('tiiny_os', '?')})",
+            f"**{info.get('device_name', 'Tiiny')}** ({about})",
             f"- NPU: {npu.get('npu_used')}% used, {npu.get('npu_available')}% free",
             f"- Loaded: {', '.join(f'{m.name} ({m.npu}%){self._mark(m)}' for m in loaded) or 'nothing'}",
-            f"- CPU: {sum(cores) / len(cores):.0f}% avg · Memory: {_pct(mem.get('used_bytes', 0), mem.get('total_bytes', 0))}"
-            f" of {mem.get('total_bytes', 0) / GB:.0f} GB · Disk: {disk.get('used_bytes', 0) / GB:.0f}"
-            f" of {disk.get('total_bytes', 0) / GB:.0f} GB",
+            _usage(sample),
         ]
         return "\n".join(lines)
 

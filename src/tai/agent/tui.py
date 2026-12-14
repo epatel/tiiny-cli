@@ -147,6 +147,9 @@ class TuiLoaderUI:
     def info(self, message: str) -> None:
         self.app.call_from_thread(self.app._busy, message)
 
+    def note(self, message: str) -> None:
+        self.app.call_from_thread(self.app.note, message)
+
     def progress(self, name: str):
         return self.activity(f"Loading {name}")
 
@@ -684,7 +687,7 @@ class AgentApp(App):
         if self.info.open_viewer is None:
             self.notify("No viewer in this session.", severity="warning")
             return
-        self.note(f"Viewer: {self.info.open_viewer()}  (images, audio, 3D and questions from the agent show up there)")
+        self.note(f"Viewer: {self.info.open_viewer()}  (what the agent shows, and its questions, appear there)")
 
     def _list_skills(self) -> None:
         rows = [f"- **{name}** — {desc}" for name, desc in self.info.skills]

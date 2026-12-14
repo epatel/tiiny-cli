@@ -1,6 +1,7 @@
 """image / show / ask tools with a fake device and a fake viewer."""
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from tai.agent.viewer import AskCancelled
 
 class FakeViewer:
     url = "http://127.0.0.1:1/tok/"
+    watched = False
 
     def __init__(self, answer="left"):
         self.shown, self.asked, self.answer = [], [], answer
@@ -80,6 +82,9 @@ class FakeDevice:
 
 
 class FakeUI:
+    def note(self, message):
+        pass
+
     def __init__(self, *answers):
         self.answers, self.questions, self.infos = list(answers), [], []
 
@@ -165,6 +170,19 @@ def test_show_files_and_inline_content(ctx):
         tools["show"].run({"path": "missing.png"}, ctx)
     with pytest.raises(ToolError, match="Give a path"):
         tools["show"].run({"title": "nothing"}, ctx)
+
+
+def test_show_tells_the_user_how_to_open_a_page(ctx):
+    tools, m = tools_for()
+    said = []
+    m.ui = SimpleNamespace(note=said.append)
+    (ctx.root / "index.html").write_text("<p>hi")
+    (ctx.root / "robot.glb").write_bytes(b"glTF")
+    assert "isn't open" in tools["show"].run({"path": "index.html"}, ctx)
+    assert said == ["**index.html** is in the viewer: `/view` opens it"]
+    assert "Showing it" in tools["show"].run({"path": "robot.glb"}, ctx)
+    m.viewer.watched = True
+    assert "Showing it" in tools["show"].run({"path": "index.html"}, ctx) and len(said) == 1
 
 
 def test_ask_returns_the_answer_or_reports_no_answer(ctx):

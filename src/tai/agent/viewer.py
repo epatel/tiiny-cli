@@ -4,7 +4,9 @@
 Safety: binds 127.0.0.1 on a random port; every URL carries a random per-session
 token; the WebSocket only accepts the viewer's own origin (so other web pages can't
 connect); only files the agent explicitly presented are served; agent HTML and
-Markdown render in a sandboxed iframe without access to the page or the socket.
+Markdown render in a sandboxed iframe without access to the page or the socket. An HTML *file*
+runs on a second port, so an origin of its own: its storage, scripts and images work, but it
+can't reach the viewer. With it, the web files (``ASSETS``) in its folder are served there.
 
 Runs on its own asyncio loop in a background thread (like the MCP hub). ``present``
 and ``ask`` are called from the agent's worker thread.
@@ -21,6 +23,7 @@ import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
 
 from aiohttp import WSMsgType, web
 
@@ -36,6 +39,14 @@ KINDS = {  # file suffix -> how the page shows it
 }
 
 
+# Opens the browser by itself; the rest waits for /view. The model shows nearly every page or file it
+# finished, whatever its instructions say (11 of 33 replayed steps; 8 of 33 when told not to).
+OPENS = {"image", "audio", "video", "model3d"}
+
+# What an HTML file may load from its own folder.
+ASSETS = {*KINDS, ".js", ".mjs", ".css", ".json", ".wasm", ".woff", ".woff2", ".ttf", ".otf", ".ico"}
+
+
 class AskCancelled(Exception):
     pass
 
@@ -47,16 +58,19 @@ class Item:
     title: str = ""
     path: Path | None = None  # served at /<token>/file/<id>/<name>
     content: str | None = None  # html / markdown / text
+    page: str | None = None  # an HTML file: its address on the port for pages
     choices: list[str] = field(default_factory=list)  # ask: buttons; empty = free text
     answer: str | None = None
 
     def public(self) -> dict:
         d = {"id": self.id, "kind": self.kind, "title": self.title}
         if self.path is not None:
-            d["url"] = f"file/{self.id}/{self.path.name}"
+            d["url"] = f"file/{self.id}/{quote(self.path.name)}"
             d["name"] = self.path.name
         if self.content is not None:
             d["content"] = self.content
+        if self.page is not None:
+            d["page"] = self.page
         if self.kind == "ask":
             d.update(choices=self.choices, answer=self.answer)
         return d
@@ -66,11 +80,27 @@ def kind_for(path: Path) -> str:
     return KINDS.get(path.suffix.lower(), "file")
 
 
+def page_file(page: Path, name: str) -> Path | None:
+    """``name`` in the folder of an HTML file: the page itself or a web file it may load, else None."""
+    root = page.parent.resolve()
+    path = (root / name).resolve()
+    allowed = path == page.resolve() or _is_asset(path, root)
+    return path if allowed and path.is_file() else None
+
+
+def _is_asset(path: Path, root: Path) -> bool:
+    if path.suffix.lower() not in ASSETS or not path.is_relative_to(root):
+        return False
+    return not any(part.startswith(".") for part in path.relative_to(root).parts)  # .git, .env
+
+
 class Viewer:
     def __init__(self, host: str = "127.0.0.1", port: int = 0,
                  open_browser: Callable[[str], object] = webbrowser.open):
         self.host, self.port = host, port
         self.token = secrets.token_urlsafe(16)
+        self.page_port = 0  # for HTML files; their own token, so that a page doesn't learn the viewer's
+        self.page_token = secrets.token_urlsafe(16)
         self.items: list[Item] = []
         self._ids = itertools.count(1)
         self._clients: set[web.WebSocketResponse] = set()
@@ -121,11 +151,17 @@ class Viewer:
         app.router.add_get(f"/{t}/", self._page)
         app.router.add_get(f"/{t}/ws", self._socket)
         app.router.add_get(f"/{t}/file/{{id}}/{{name}}", self._file)
+        app.router.add_get(f"/{self.page_token}/{{id}}/{{name:.+}}", self._page_file)
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
-        site = web.TCPSite(self._runner, self.host, self.port)
+        self.port = await self._listen(self.port)
+        self.page_port = await self._listen(0)
+
+    async def _listen(self, port: int) -> int:
+        """Returns the actual port, for 0."""
+        site = web.TCPSite(self._runner, self.host, port)
         await site.start()
-        self.port = site._server.sockets[0].getsockname()[1]  # actual port when 0 was asked
+        return site._server.sockets[0].getsockname()[1]
 
     async def _stop(self) -> None:
         for ws in list(self._clients):
@@ -142,6 +178,15 @@ class Viewer:
         if path is None:
             raise web.HTTPNotFound()
         return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+    async def _page_file(self, request: web.Request) -> web.StreamResponse:
+        """An HTML file or what it loads; only on the pages' port, never with the viewer's origin."""
+        item = next((i for i in self.items if i.id == request.match_info["id"] and i.page), None)
+        own_port = request.transport.get_extra_info("sockname")[1] == self.page_port
+        path = page_file(item.path, request.match_info["name"]) if item and own_port else None
+        if path is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     def _presented_file(self, item_id: str, name: str) -> Path | None:
         """The file of a presented item, only if the URL names it exactly and it still exists."""
@@ -189,6 +234,9 @@ class Viewer:
                 self._clients.discard(ws)
 
     async def _add(self, item: Item) -> None:
+        for old in [i for i in self.items if item.path is not None and i.path == item.path]:
+            self.items.remove(old)  # shown again: the new card replaces the old one
+            await self._broadcast({"type": "remove", "id": old.id})
         self.items.append(item)
         await self._broadcast({"type": "item", "item": item.public()})
 
@@ -197,8 +245,13 @@ class Viewer:
                 content: str | None = None) -> Item:
         self.start()
         item = Item(str(next(self._ids)), item_kind, title, path, content)
+        if path is not None and item_kind == "html":
+            item.page = f"http://{self.host}:{self.page_port}/{self.page_token}/{item.id}/{quote(path.name)}"
+        if path is not None and item_kind == "markdown":
+            item.content = path.read_text(errors="replace")
         self._call(self._add(item))
-        self.reveal()
+        if item_kind in OPENS:
+            self.reveal()
         return item
 
     def ask(self, question: str, choices: list[str] | None = None, timeout: float = ASK_TIMEOUT) -> str:
@@ -222,6 +275,11 @@ class Viewer:
 
     def cancel_asks(self) -> None:
         self._cancel.set()
+
+    @property
+    def watched(self) -> bool:
+        """The viewer is open in a browser."""
+        return bool(self._clients)
 
     def reveal(self) -> None:
         """Open the browser the first time something is shown, unless a viewer is already connected."""

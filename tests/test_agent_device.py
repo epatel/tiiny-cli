@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import pytest
 
 from tai.agent.device import DeviceCommands
+from tai.client import TiinyError
 from tai.loader import LoadCancelled
 from tai.models import ResolveError
 
@@ -32,8 +33,11 @@ class FakeClient:
         return {"npu_total": 100, "npu_used": used, "npu_available": 100 - used}
 
     def sys_status(self):
-        return {"cpu": {"per_core_percent": [10, 30]}, "memory": {"used_bytes": 8 * 1024**3, "total_bytes": 32 * 1024**3},
+        return {"cpu": {"per_core_percent": [10, 30]}, "memory": {"usage_percent": 25.0, "used_bytes": 8 * 1024**3, "total_bytes": 32 * 1024**3},
                 "disk": {"used_bytes": 100 * 1024**3, "total_bytes": 900 * 1024**3}}
+
+    def npu_hardware(self):
+        return {}
 
     def device_info(self):
         return {"device_name": "My Tiiny", "device_model_name": "Tiiny z01", "tiiny_os": "0.1.39"}
@@ -80,6 +84,19 @@ def cmds(*answers, models=None):
     client = FakeClient(models or [dict(CODER), dict(EMBED), dict(ASR)])
     ui = FakeUI(*answers)
     return DeviceCommands(client, ui, agent_model="q/Coder"), client, ui
+
+
+def test_status_without_the_route_the_device_dropped():
+    c, client, _ = cmds()
+
+    def gone():
+        raise TiinyError("GET /api/v1/sys/status → HTTP 404")
+    client.sys_status = gone
+    client.npu_hardware = lambda: {"cpu": {"total_percent": 14.2}, "memory": {"usage_percent": 49.4}}
+    client.storage = lambda: {"used_bytes": 200 * 1024**3, "total_bytes": 900 * 1024**3}
+    client.device_info = lambda: {"device_model_name": "Tiiny Pocket"}
+    status = c.run("status")
+    assert status.startswith("**Tiiny** (Tiiny Pocket)\n") and status.endswith("- CPU: 14% avg · Memory: 49% · Disk: 200 of 900 GB")
 
 
 def test_status_and_models():

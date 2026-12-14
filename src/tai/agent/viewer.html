@@ -30,6 +30,7 @@
   .card audio { width: 100%; }
   .card model-viewer { width: 100%; height: 420px; background: var(--bg); border-radius: 6px; }
   .card iframe { width: 100%; border: 0; min-height: 40px; height: 120px; display: block; background: #fff; border-radius: 6px; }
+  .card iframe.page { height: 75vh; }
   .card pre { white-space: pre-wrap; margin: 0; font: 13px/1.45 ui-monospace, Menlo, monospace; }
   .card a.file { color: var(--accent); display: inline-block; margin-top: 6px; }
   .card .note { color: var(--muted); font-size: 13px; }
@@ -82,6 +83,15 @@ window.addEventListener("message", (e) => {
   if (frame && e.source === frame.contentWindow) frame.style.height = Math.min(Math.max(e.data.h, 40), 2000) + "px";
 });
 
+// An HTML file runs on its own origin (another port), so storage and its scripts and images work
+// there while this page stays out of reach; the sandbox keeps it from navigating this tab.
+function page(item) {
+  const frame = el("iframe", {className: "page", src: item.page});
+  frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock allow-popups");
+  frame.setAttribute("allow", "autoplay; fullscreen");
+  return [frame, el("a", {className: "file", href: item.page, target: "_blank", rel: "noopener", textContent: "Open in its own tab"})];
+}
+
 function download(item) {
   return el("a", {className: "file", href: item.url, download: item.name, textContent: "Download " + item.name});
 }
@@ -116,7 +126,8 @@ function render(item) {
         .forEach(([k, v]) => mv.setAttribute(k, v));
       return [mv, link];
     }
-    case "html": return [sandboxed(item.content ?? "", item.id)];
+    case "html": if (item.page) return page(item);
+      return [sandboxed(item.content ?? "", item.id)];
     case "markdown": {
       if (window.marked) return [sandboxed(marked.parse(item.content ?? ""), item.id)];
       return [el("pre", {textContent: item.content ?? ""})];
@@ -172,6 +183,7 @@ function connect() {
     const msg = JSON.parse(e.data);
     if (msg.type === "hello") { feed.querySelectorAll(".card").forEach((c) => c.remove()); cards.clear(); msg.items.forEach(add); }
     if (msg.type === "item") add(msg.item);
+    if (msg.type === "remove") { cards.get(msg.id)?.remove(); cards.delete(msg.id); }
     if (msg.type === "answered") { const c = cards.get(msg.id); if (c) markAnswered(c, msg.answer); }
   };
 }

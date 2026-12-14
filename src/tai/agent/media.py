@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Protocol
 
 from tai.agent.tools import Tool, ToolContext, ToolError
-from tai.agent.viewer import AskCancelled, Viewer, kind_for
+from tai.agent.viewer import OPENS, AskCancelled, Viewer, kind_for
 from tai.client import TiinyClient
 from tai.loader import LoadCancelled, LoaderUI, ModelLoader
 from tai.models import Model, resolve
@@ -30,6 +30,10 @@ from tai.video import VideoJob, VideoOptions
 class MediaUI(LoaderUI, Protocol):
     def activity(self, label: str) -> AbstractContextManager[Callable[[float, str], None]]:
         """Status-line progress for a long job: yields update(percent, message)."""
+        ...
+
+    def note(self, message: str) -> None:
+        """A line that stays in the conversation."""
         ...
 
 
@@ -184,6 +188,14 @@ def make_video_tool(m: MediaContext) -> Tool:
                 run, required=["prompt"])
 
 
+def _shown(m: MediaContext, kind: str, title: str) -> str:
+    if kind in OPENS or m.viewer.watched:
+        return f"Showing it in the viewer ({m.viewer.url})."
+    if m.ui is not None:
+        m.ui.note(f"**{title or 'Something new'}** is in the viewer: `/view` opens it")
+    return "It is in the viewer, which isn't open. The user was told that /view opens it."
+
+
 def make_show_tool(m: MediaContext) -> Tool:
     def run(args: dict, ctx: ToolContext) -> str:
         title = args.get("title") or ""
@@ -191,17 +203,20 @@ def make_show_tool(m: MediaContext) -> Tool:
             p = ctx.resolve(args["path"])
             if not p.is_file():
                 raise ToolError(f"File not found: {p}")
-            m.viewer.present(kind_for(p), title=title or ctx.show(p), path=p)
+            kind, title = kind_for(p), title or ctx.show(p)
+            m.viewer.present(kind, title=title, path=p)
         else:
             kind = next((k for k in ("html", "markdown", "text") if args.get(k)), None)
             if kind is None:
                 raise ToolError("Give a path, or html / markdown / text content")
             m.viewer.present(kind, title=title, content=args[kind])
-        return f"Showing it in the viewer ({m.viewer.url})."
+        return _shown(m, kind, title)
 
     return Tool("show", "Show something to the user in their browser viewer: a file (image, audio, video, "
                         ".glb 3D model, .html, .md, or any file as a download) or inline html / markdown / text. "
-                        "Use it for anything that isn't plain text. Opens the viewer the first time.",
+                        "Use it when the user asks to see something, or for a picture, sound, video or 3D model "
+                        "they haven't seen yet. Don't use it for code, or to present work you finished or fixed: "
+                        "name the file instead.",
                 {"path": {"type": "string", "description": "File to show"},
                  "html": {"type": "string", "description": "HTML to render (sandboxed; scripts allowed)"},
                  "markdown": {"type": "string"}, "text": {"type": "string"},

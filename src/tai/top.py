@@ -314,16 +314,20 @@ class Poller:
 
     def poll_once(self) -> None:
         try:
-            c = self.client
-            npu, running = c.npu(), c.running()  # what every device answers; the rest is optional
-            hardware = self._optional(c.npu_hardware)
-            chip = (hardware.get("devices") or [{}])[0]
-            status = self._optional(c.sys_status)
-            storage = {} if status else self._storage()
-            self.samples.append(parse(Readings(status, npu, running, chip, hardware, storage), time.time()))
+            self.samples.append(self.read())
             self.error = ""
         except Exception as e:  # noqa: BLE001 — show any failure and keep polling
             self.error = f"device unreachable: {e}"[:200]
+
+    def read(self) -> Sample:
+        """One sample (also for `/tiiny status` in the agent); raises when the device doesn't answer."""
+        c = self.client
+        npu, running = c.npu(), c.running()  # what every device answers; the rest is optional
+        hardware = self._optional(c.npu_hardware)
+        chip = (hardware.get("devices") or [{}])[0]
+        status = self._optional(c.sys_status)
+        storage = {} if status else self._storage()
+        return parse(Readings(status, npu, running, chip, hardware, storage), time.time())
 
     @staticmethod
     def _optional(read) -> dict:

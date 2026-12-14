@@ -79,6 +79,47 @@ def test_items_are_pushed_live_and_replayed_on_connect(viewer, tmp_path):
     run(main())
 
 
+def test_an_html_file_runs_on_its_own_origin_with_the_web_files_next_to_it(viewer, tmp_path):
+    root = tmp_path / "my game"
+    (root / ".git").mkdir(parents=True)
+    for name in ("index.html", "game.js", ".git/a.js", "notes.txt", ".env"):
+        (root / name).write_text(name)
+    (tmp_path / "outside.js").write_text("no")
+    (root / "link.js").symlink_to(tmp_path / "outside.js")
+    item = viewer.present("html", path=root / "index.html").public()
+    base = item["page"].removesuffix("index.html")
+    assert not base.startswith(viewer.origin) and viewer.token not in base
+
+    async def main():
+        async with aiohttp.ClientSession() as s:
+            async def status(url):
+                async with s.get(url) as r:
+                    return r.status
+            assert await status(item["page"]) == 200 and await status(base + "game.js") == 200
+            for bad in (".git/a.js", "notes.txt", ".env", "%2e%2e/outside.js", "link.js", "gone.js"):
+                assert await status(base + bad) == 404, bad
+            # never with the viewer's origin: there it could reach the page around it
+            assert await status(item["page"].replace(str(viewer.page_port), str(viewer.port))) == 404
+    run(main())
+
+
+def test_a_markdown_file_comes_with_its_text_and_showing_a_file_again_replaces_it(viewer, tmp_path):
+    notes = tmp_path / "notes.md"
+    notes.write_text("# One")
+
+    async def main():
+        async with aiohttp.ClientSession() as s:
+            ws = await connect(s, viewer)
+            await asyncio.to_thread(viewer.present, "markdown", path=notes)
+            assert (await receive(ws, "item"))["item"]["content"] == "# One"
+            notes.write_text("# Two")
+            await asyncio.to_thread(viewer.present, "markdown", path=notes)
+            assert (await receive(ws, "remove"))["id"] == "1"
+            assert (await receive(ws, "item"))["item"]["content"] == "# Two"
+            assert [i.id for i in viewer.items] == ["2"]
+    run(main())
+
+
 def test_ask_waits_for_the_browser_answer(viewer):
     result = {}
 
@@ -121,6 +162,10 @@ def test_ask_is_released_by_cancel_and_timeout(viewer):
 
 
 def test_browser_opens_once_and_not_when_already_watching(viewer, tmp_path):
+    (tmp_path / "a.html").write_text("<p>hi")
+    viewer.present("html", path=tmp_path / "a.html")
     viewer.present("text", content="one")
-    viewer.present("text", content="two")
+    assert viewer.opened == [] and not viewer.watched  # pages, documents and code wait for /view
+    viewer.present("image", path=tmp_path / "a.png")
+    viewer.present("image", path=tmp_path / "b.png")
     assert viewer.opened == [viewer.url]
