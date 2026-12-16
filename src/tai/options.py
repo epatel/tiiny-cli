@@ -180,6 +180,7 @@ class AgentRequest:
     think: bool | None = None  # --think/--no-think; None: agent.think, then think
     phase: bool = False  # --phase: TASK is the goal of phased work
     split: bool = False  # --split: build TASK's wishes one at a time
+    awd: bool | None = None  # --awd/--no-awd: report to the work display; None: the agent.awd setting
 
     @property
     def text(self) -> str | None:

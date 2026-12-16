@@ -14,7 +14,7 @@ from pathlib import Path
 
 import click
 
-from tai.agent import compact, mcp_client, skills
+from tai.agent import awd, compact, mcp_client, skills
 from tai.agent.loop import MAX_STEPS, Agent, AgentConfig, Decision, Transcript
 from tai.agent.prompt import system_prompt
 from tai.agent.shell import sandbox_prefix
@@ -169,7 +169,11 @@ def run_agent(app, req: AgentRequest) -> None:
     try:
         media = MediaContext(app.client, viewer, agent_model=s.model.id)
         ext.tools.update(media_tools(media))
+        reporter = work_display(app, req, root)
         ui = _build_app(app, s, ext, req)
+        if reporter is not None:
+            reporter.changes = lambda name: _asks(ui.agent.config.tools.get(name))
+            ui.info.awd = reporter
         jobs = ui.agent.config.ctx.jobs
         ui.agent.on_cancel.extend([viewer.cancel_asks, media.cancel.set, jobs.interrupt])
         ui.info.open_viewer = lambda: _open_viewer(viewer)
@@ -178,6 +182,7 @@ def run_agent(app, req: AgentRequest) -> None:
             ui.run()
         finally:
             jobs.stop_all()
+            ui.awd.close()
     finally:
         viewer.close()
         ext.close()
@@ -187,6 +192,32 @@ def run_agent(app, req: AgentRequest) -> None:
 # Kept apart because reasoning that is fine in a chat can push agent steps past the device's
 # 10-minute request limit (Qwen3.8-27B: 398 s for a fix that took 12 s without it).
 AGENT_THINK_SETTINGS = ("agent.think", "think")
+
+
+def _asks(tool: Tool | None) -> bool:
+    """A tool that can change things (it has a permission group), so the work display logs its calls."""
+    return tool is not None and tool.grant is not None
+
+
+def awd_url(app, req: AgentRequest) -> str | None:
+    """Where to report: --awd/--no-awd, else `agent.awd` (on, off or a URL; default off)."""
+    value = app.store.get_setting("agent.awd") or "off"
+    wanted = value != "off" if req.awd is None else req.awd
+    if not wanted:
+        return None
+    return value if value.startswith(("http://", "https://")) else awd.DEFAULT_URL
+
+
+def work_display(app, req: AgentRequest, root: Path) -> awd.Reporter | None:
+    """A reporter for the work display, or None (not asked for, or the page can't be reached)."""
+    url = awd_url(app, req)
+    if url is None:
+        return None
+    try:
+        return awd.connect(url, root.name, changes=lambda name: False)
+    except awd.AwdError as e:
+        click.echo(f"warning: not reporting to the work display: {e}", err=True)
+        return None
 
 
 def _build_app(app, s: AgentSession, ext: Extensions, req: AgentRequest) -> AgentApp:

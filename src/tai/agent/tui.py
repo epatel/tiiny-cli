@@ -30,6 +30,8 @@ from textual.screen import ModalScreen
 from textual.widgets import Collapsible, Footer, Static, TextArea
 from textual.widgets import Markdown as MarkdownView
 
+from tai.agent.awd import Reporter
+from tai.agent.awd_ui import AwdLink
 from tai.agent.compact import Compactor, is_summary
 from tai.agent.loop import (Agent, Compacted, Decision, Event, Notice, ReasoningDelta, SummaryProgress, TextDelta,
                             ToolEnd, PromptProgress, ToolCallProgress, ToolStart, TurnEnd, Usage)
@@ -98,6 +100,7 @@ class AppInfo:
     on_new_context: Callable[[str], None] = lambda label: None  # a phase or wish starts: save it as a new session
     phase_goal: str | None = None  # `tai agent --phase TASK`: start phased work on this goal
     split: str | None = None  # `tai agent --split TASK`: build its wishes one at a time
+    awd: Reporter | None = None  # reports to the Agent Work Display page (--awd, agent.awd)
 
 
 class ConfirmScreen(ModalScreen[bool]):
@@ -341,6 +344,7 @@ class AgentApp(App):
         agent.reload_model = self._reload_agent_model
         self.phases = PhaseRunner(agent, agent.config.ctx.root)
         self.split = SplitControl(self)
+        self.awd = AwdLink(self)
 
     # -- clipboard -------------------------------------------------------
     async def action_copy_or_quit(self) -> None:
@@ -372,6 +376,7 @@ class AgentApp(App):
 
     def on_mount(self) -> None:
         self._quit_on_signals()
+        self.awd.start()
         self._replay(self.agent.messages)
         self._status("ready")
         self.set_interval(1.0, self._render_activity)
@@ -453,7 +458,8 @@ class AgentApp(App):
             return
         if self.refuse_busy():
             return
-        self._start_turn(text)
+        self.awd.typed(text)
+        self.start_turn(text)
 
     def refuse_busy(self) -> bool:
         if self.busy or self.device_busy:
@@ -462,7 +468,7 @@ class AgentApp(App):
             return True
         return False
 
-    def _start_turn(self, text: str, shown: str | None = None) -> None:
+    def start_turn(self, text: str, shown: str | None = None) -> None:
         """Send ``text`` to the agent; the log shows ``shown`` instead when given."""
         self._add(Static(Text(shown or f"› {text}"), classes="user"))
         self.busy = True
@@ -479,6 +485,7 @@ class AgentApp(App):
                    "split": lambda: self.split.command(arg), "compact": lambda: self._compact_cmd(arg)}
         if cmd in actions:
             actions[cmd]()
+            self.awd.plan()  # /split stop, /phase next, …
         elif cmd in dict(self.info.skills):
             self._submit(f"Use the `{cmd}` skill." + (f" {arg}" if arg else ""))
         else:
@@ -610,7 +617,8 @@ class AgentApp(App):
         self.info.on_new_context(start.name)
         self.tokens = 0
         self.update_title()
-        self._start_turn(start.prompt, shown=f"▶ {start.shown}")
+        self.start_turn(start.prompt, shown=f"▶ {start.shown}")
+        self.awd.fresh_start(start.shown)
 
     def _phase_stop(self) -> None:
         if self.phases.active:
@@ -737,7 +745,11 @@ class AgentApp(App):
     def approve(self, tool: Tool, args: dict, preview: Preview) -> Decision:
         """Called from the agent thread; blocks until the user answers the modal."""
         self.call_from_thread(self._busy, f"waiting for you: {preview.title}")
-        return self.wait_for_modal(PermissionScreen(preview), default=Decision.DENY)
+        self.awd.waiting(preview.title)
+        try:
+            return self.wait_for_modal(PermissionScreen(preview), default=Decision.DENY)
+        finally:
+            self.awd.working()
 
     def _reload_agent_model(self) -> None:
         """Agent thread: load the agent's model again after something unloaded it."""
@@ -770,6 +782,7 @@ class AgentApp(App):
     # -- events ----------------------------------------------------------
     def on_agent_event(self, message: AgentEvent) -> None:
         ev = message.event
+        self.awd.event(ev)
         handler = {TextDelta: self._on_text, ReasoningDelta: self._on_reasoning, ToolStart: self._on_tool_start,
                    ToolEnd: self._on_tool_end, TurnEnd: self._on_turn_end, Notice: self._on_notice,
                    Usage: self._on_usage, PromptProgress: self._on_prompt_progress,
@@ -777,6 +790,8 @@ class AgentApp(App):
                    Compacted: self._on_compacted}[type(ev)]
         handler(ev)
         self.log_view.scroll_end(animate=False)
+        if isinstance(ev, TurnEnd):
+            self.awd.after_turn(ev)
 
     def _on_prompt_progress(self, ev: PromptProgress) -> None:
         if ev.done >= ev.total:
