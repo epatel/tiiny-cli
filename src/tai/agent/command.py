@@ -20,6 +20,8 @@ from tai.agent.prompt import system_prompt
 from tai.agent.shell import sandbox_prefix
 from tai.agent.tools import TOOLS, Tool, ToolContext
 from tai.agent.media import MediaContext, media_tools
+from tai.agent.awd_ask import PageQuestions, make_page_ask_tool
+from tai.agent.plan import make_plan_tool
 from tai.agent.web import web_tools
 from tai.agent.tui import AgentApp, AppInfo, TuiLoaderUI
 from tai.agent.viewer import Viewer
@@ -174,6 +176,12 @@ def run_agent(app, req: AgentRequest) -> None:
         if reporter is not None:
             reporter.changes = lambda name: _asks(ui.agent.config.tools.get(name))
             ui.info.awd = reporter
+            ui.agent.config.tools["plan"] = make_plan_tool(ui.awd.tasks)  # only with a page to show it
+            questions = PageQuestions(reporter.client)  # the agent's questions go to the page, not the viewer
+            reporter.answers = questions.take
+            ui.awd.questions = questions
+            ui.agent.config.tools["ask"] = make_page_ask_tool(questions)
+            ui.agent.on_cancel.append(questions.cancel)
         jobs = ui.agent.config.ctx.jobs
         ui.agent.on_cancel.extend([viewer.cancel_asks, media.cancel.set, jobs.interrupt])
         ui.info.open_viewer = lambda: _open_viewer(viewer)

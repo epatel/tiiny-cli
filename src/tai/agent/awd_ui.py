@@ -9,9 +9,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from tai.agent.awd import Reporter, Status, Task
-from tai.agent.loop import Event, TurnEnd
+from tai.agent.loop import Event, ToolStart, TurnEnd
+from tai.agent.plan import TaskList
 
 if TYPE_CHECKING:
+    from tai.agent.awd_ask import PageQuestions
     from tai.agent.split import Splitter
     from tai.agent.tui import AgentApp
 
@@ -21,6 +23,9 @@ TASK_STATUS = {"active": "in_progress", "done": "done", "pending": "pending"}  #
 class AwdLink:
     def __init__(self, app: AgentApp) -> None:
         self.app = app
+        self.tasks = TaskList(on_change=self._list_changed)  # the agent's own list (the `plan` tool)
+        self._request = ""  # the latest request, the goal of a list made for it
+        self.questions: PageQuestions | None = None  # the agent's questions on the page (`ask`)
 
     @property
     def reporter(self) -> Reporter | None:
@@ -36,12 +41,21 @@ class AwdLink:
         r.start()
         self.app.notify(f"Reporting to the work display at {r.url} (tab {r.client.name})")
 
+    def _asks_on_page(self, ev: Event) -> bool:
+        return self.questions is not None and isinstance(ev, ToolStart) and ev.name == "ask"
+
+    def answer(self, text: str) -> bool:
+        """Text typed in tai while the agent waits for an answer on the page: it is the answer."""
+        return self.questions is not None and self.questions.answer_here(text)
+
     def typed(self, text: str) -> None:
+        self._request = text
         if self.reporter is not None:
             self.reporter.user(text)
 
     def fresh_start(self, shown: str) -> None:
-        """A wish or phase starts."""
+        """A wish or phase starts: a new conversation, so the agent's list starts over."""
+        self.tasks.clear()
         if self.reporter is not None:
             self.reporter.state(Status("working", shown))
             self.plan()
@@ -49,6 +63,18 @@ class AwdLink:
     def event(self, ev: Event) -> None:
         if self.reporter is not None:
             self.reporter.event(ev)
+        if self._asks_on_page(ev):
+            self.app.note("The agent asks on the work display page. Answer there, or type the answer here.")
+
+    def _list_changed(self) -> None:
+        """Agent thread: the `plan` tool changed the list."""
+        self.tasks.goal = self.tasks.goal or _first_line(self._request)
+        self.plan()
+
+    def cleared(self) -> None:
+        """/clear: the conversation, and so the agent's list, is gone."""
+        self.tasks.clear()
+        self.plan()
 
     def waiting(self, what: str) -> None:
         if self.reporter is not None:
@@ -59,15 +85,18 @@ class AwdLink:
             self.reporter.state(Status("working"))
 
     def plan(self) -> None:
-        """Send the plan of `/phase` or `/split`, if one is under way or just ended."""
+        """Send the plan (from the UI thread, or the agent's from the `plan` tool): the phases of `/phase` or the wishes of `/split`, with the agent's own list
+        under the one being worked on; else the agent's list alone."""
         r, app = self.reporter, self.app
         if r is None:
             return
-        splitter = app.split.splitter
+        splitter, own = app.split.splitter, tuple(self.tasks.tasks)
         if app.phases.active:
-            r.plan(app.phases.work.goal, phase_rows(app.phases.work.phases))
+            r.plan(app.phases.work.goal, _under_current(phase_rows(app.phases.work.phases), own))
         elif splitter.at:
-            r.plan(splitter.request, split_rows(splitter))
+            r.plan(splitter.request, _under_current(split_rows(splitter), own))
+        elif own or r.has_plan:
+            r.plan(self.tasks.goal, list(own))
 
     def page_message(self, text: str) -> None:
         """UI thread: a message from the page. Starts a turn when tai is idle, else the agent gets it
@@ -95,6 +124,7 @@ class AwdLink:
 
     def _from_page(self, text: str) -> None:
         app = self.app
+        self._request = text
         if self.reporter is not None:
             self.reporter.from_page(text)
         app.start_turn(text, shown=f"› (from the page) {text}")
@@ -120,3 +150,12 @@ def split_rows(splitter: Splitter) -> list[Task]:
 def phase_rows(phases) -> list[Task]:
     """`/phase`: one task per phase."""
     return [Task(f"{p.name}: {p.goal}", TASK_STATUS.get(p.status, "pending")) for p in phases]
+
+
+def _first_line(text: str) -> str:
+    return text.strip().splitlines()[0][:200] if text.strip() else ""
+
+
+def _under_current(rows: list[Task], own: tuple[Task, ...]) -> list[Task]:
+    """The agent's list as the subtasks of the task in progress."""
+    return [t._replace(subtasks=own) if t.status == "in_progress" else t for t in rows]

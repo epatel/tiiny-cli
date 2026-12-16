@@ -45,6 +45,8 @@ class FakePage:
             return httpx.Response(200, json={"messages": messages})
         if path.endswith("/feedback/read"):
             self.read += body["ids"]
+        if path.endswith("/questions"):
+            return httpx.Response(200, json={"ok": True, "id": f"q{len(self.calls)}"})
         if request.method == "GET":
             return httpx.Response(200, json={"name": name, "detail": self.detail})
         return httpx.Response(200, json={"ok": True, "unread": 0})
@@ -149,12 +151,12 @@ def test_plan_is_sent_whole_once_then_only_changes():
 
 def test_rows_for_wishes_and_phases():
     wishes = SimpleNamespace(wishes=["w1", "w2", "w3"], at=2, active=True)
-    assert split_rows(wishes) == [("w1", "done"), ("w2", "in_progress"), ("w3", "pending")]
+    assert split_rows(wishes) == [Task("w1", "done"), Task("w2", "in_progress"), Task("w3", "pending")]
     wishes.active = False
-    assert split_rows(wishes) == [("w1", "done"), ("w2", "done"), ("w3", "skipped")]
+    assert split_rows(wishes) == [Task("w1", "done"), Task("w2", "done"), Task("w3", "skipped")]
     phases = [SimpleNamespace(name="explore", goal="look", status="done"),
               SimpleNamespace(name="plan", goal="decide", status="active")]
-    assert phase_rows(phases) == [("explore: look", "done"), ("plan: decide", "in_progress")]
+    assert phase_rows(phases) == [Task("explore: look", "done"), Task("plan: decide", "in_progress")]
 
 
 # -- messages from the page -----------------------------------------------------------
@@ -293,30 +295,41 @@ def test_tui_starts_a_turn_for_a_page_message_and_reports_it(tmp_path):
     asyncio.run(main())
 
 
-def test_split_wishes_become_the_plan_on_the_page(tmp_path):
+def build_split(tmp_path, *replies, own_list=False) -> FakePage:
+    """`/split REQUEST` in the TUI, the list approved as proposed, every wish built; the page it reported to."""
     from test_agent_split import REQUEST, make_app as split_app
     from test_agent_tui import texts, wait_until
+    from tai.agent.plan import make_plan_tool
     from tai.agent.split_ui import WishesScreen
 
     async def main():
-        page = FakePage()
-        r = reporter(page)
-        app, _ = split_app(tmp_path, text_reply("add a cancel command\nbill Anna"), text_reply("Built one."),
-                           text_reply("Built two."), split=REQUEST, awd=r)
+        app, _ = split_app(tmp_path, text_reply("add a cancel command\nbill Anna"), *replies, split=REQUEST, awd=r)
+        if own_list:
+            app.agent.config.tools["plan"] = make_plan_tool(app.awd.tasks)
         async with app.run_test(size=(100, 40)) as pilot:
             await wait_until(pilot, lambda: isinstance(app.screen, WishesScreen))
             await pilot.press("ctrl+s")
             await wait_until(pilot, lambda: "All wishes are built" in texts(app))
         r.close()
-        plans = [(m, p.rsplit("/", 2)[-2:], b) for m, p, b in page.calls if "/plan" in p or "/tasks/" in p]
-        assert plans[0] == ("PUT", ["proj", "plan"], {"goal": REQUEST, "tasks": [
-            {"id": "1", "title": "add a cancel command", "status": "in_progress"},
-            {"id": "2", "title": "bill Anna", "status": "pending"}]})
-        assert [(p[1], b) for m, p, b in plans[1:]] == [("1", {"status": "done"}), ("2", {"status": "in_progress"}),
-                                                        ("2", {"status": "done"})]
-        assert ("waiting", "Approve the list of wishes in tai") in page.states()
-        assert ("working", "wish 2/2 — bill Anna") in page.states()
+
+    page = FakePage()
+    r = reporter(page)
     asyncio.run(main())
+    return page
+
+
+def test_split_wishes_become_the_plan_on_the_page(tmp_path):
+    from test_agent_split import REQUEST
+
+    page = build_split(tmp_path, text_reply("Built one."), text_reply("Built two."))
+    plans = [(m, p.rsplit("/", 2)[-2:], b) for m, p, b in page.calls if "/plan" in p or "/tasks/" in p]
+    assert plans[0] == ("PUT", ["proj", "plan"], {"goal": REQUEST, "tasks": [
+        {"id": "1", "title": "add a cancel command", "status": "in_progress"},
+        {"id": "2", "title": "bill Anna", "status": "pending"}]})
+    assert [(p[1], b) for m, p, b in plans[1:]] == [("1", {"status": "done"}), ("2", {"status": "in_progress"}),
+                                                    ("2", {"status": "done"})]
+    assert ("waiting", "Approve the list of wishes in tai") in page.states()
+    assert ("working", "wish 2/2 — bill Anna") in page.states()
 
 
 def test_a_permission_question_shows_as_waiting(tmp_path):
@@ -343,3 +356,177 @@ def test_a_permission_question_shows_as_waiting(tmp_path):
         users = [m["content"] for m in app.agent.messages if m["role"] == "user"]
         assert users == ["change", "The user sent this while you were working:\nuse goodbye instead"]
     asyncio.run(main())
+
+
+# -- the plan tool (step 2) --------------------------------------------------------------
+def test_plan_tool_keeps_the_list_and_checks_numbers(tmp_path):
+    from tai.agent.plan import TaskList, make_plan_tool
+    from tai.agent.tools import ToolError
+
+    tasks = TaskList()
+    tool, ctx = make_plan_tool(tasks), ToolContext(root=tmp_path)
+    with pytest.raises(ToolError, match="send `tasks` first"):
+        tool.run({"done": [1]}, ctx)
+    assert tool.run({"tasks": ["Write greet.py", " ", "Test it"], "doing": 1}, ctx) == (
+        "1. [>] Write greet.py\n2. [ ] Test it")
+    assert tool.run({"done": "1", "doing": 2}, ctx) == "1. [x] Write greet.py\n2. [>] Test it"
+    with pytest.raises(ToolError, match="No task 3"):
+        tool.run({"done": [3]}, ctx)
+    with pytest.raises(ToolError, match="task numbers"):
+        tool.run({"done": ["first"]}, ctx)
+    assert tool.grant is None  # never asks
+
+
+def test_nested_plans_send_subtask_ids():
+    plan = Plan()
+    rows = [Task("wish", "in_progress", (Task("a", "pending"), Task("b", "pending")))]
+    assert plan.calls("g", rows)[0].body["tasks"] == [{"id": "1", "title": "wish", "status": "in_progress", "subtasks": [
+        {"id": "1.1", "title": "a", "status": "pending"}, {"id": "1.2", "title": "b", "status": "pending"}]}]
+    rows = [Task("wish", "in_progress", (Task("a", "done"), Task("b", "in_progress")))]
+    assert plan.calls("g", rows) == [Call("PATCH", "/tasks/1.1", {"status": "done"}),
+                                     Call("PATCH", "/tasks/1.2", {"status": "in_progress"})]
+
+
+def plan_app(tmp_path, page, *replies):
+    from test_agent_tui import make_app as tui_app
+    from tai.agent.plan import make_plan_tool
+
+    app = tui_app(tmp_path, *replies)
+    app.info.awd = r = reporter(page)
+    app.agent.config.tools["plan"] = make_plan_tool(app.awd.tasks)
+    return app, r
+
+
+def test_the_agents_list_is_the_plan_of_a_plain_request(tmp_path):
+    from test_agent_tui import send, wait_until
+
+    async def main():
+        page = FakePage()
+        app, r = plan_app(tmp_path, page, tool_reply("plan", {"tasks": ["Write it", "Test it"], "doing": 1}),
+                          tool_reply("plan", {"done": [1], "doing": 2}, "c2"), text_reply("Done."))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await send(pilot, "greet")
+            await wait_until(pilot, lambda: not app.busy)
+            await pilot.press("ctrl+l")  # /clear: the list goes too
+        r.close()
+        plans = [(m, p.split("/proj")[-1], b) for m, p, b in page.calls if "/plan" in p or "/tasks/" in p]
+        assert plans == [
+            ("PUT", "/plan", {"goal": "greet", "tasks": [{"id": "1", "title": "Write it", "status": "in_progress"},
+                                                         {"id": "2", "title": "Test it", "status": "pending"}]}),
+            ("PATCH", "/tasks/1", {"status": "done"}), ("PATCH", "/tasks/2", {"status": "in_progress"}),
+            ("PUT", "/plan", {"goal": "", "tasks": []})]
+    asyncio.run(main())
+
+
+def test_the_agents_list_goes_under_the_wish_it_works_on(tmp_path):
+    page = build_split(tmp_path, tool_reply("plan", {"tasks": ["code", "test"], "doing": 1}), text_reply("Built one."),
+                       text_reply("Built two."), own_list=True)
+    puts = [b["tasks"] for m, p, b in page.calls if p.endswith("/plan")]
+    assert puts[1][0]["subtasks"] == [{"id": "1.1", "title": "code", "status": "in_progress"},
+                                      {"id": "1.2", "title": "test", "status": "pending"}]
+    assert "subtasks" not in puts[-1][1]  # wish 2 starts with a new conversation and no list
+
+
+# -- questions on the page --------------------------------------------------------------
+def asking(questions, q):
+    """Ask on a thread; returns a function that gives the answer (or the error)."""
+    from tai.agent.awd_ask import AskCancelled
+
+    out = {}
+
+    def run():
+        try:
+            out["answer"] = questions.ask(q)
+        except AskCancelled as e:
+            out["error"] = str(e)
+    t = threading.Thread(target=run)
+    t.start()
+    for _ in range(250):
+        if questions.asking and questions._open[q.text.strip()].qid:
+            break
+        threading.Event().wait(0.01)
+    return lambda: (t.join(5), out)[1]
+
+
+def answered(page):
+    return [b for m, p, b in page.calls if p.endswith("/questions/answered")]
+
+
+def test_a_question_is_answered_on_the_page():
+    from tai.agent.awd_ask import PageQuestions, Question
+
+    page = FakePage()
+    questions = PageQuestions(client(page))
+    result = asking(questions, Question("Which colour?", ("Blue", "Red")))
+    assert page.calls[0][2] == {"text": "Which colour?", "options": ["Blue", "Red"]}
+    assert not questions.take({"id": "m1", "text": "unrelated"})
+    assert questions.take({"id": "m2", "text": "Blue", "re": "Which colour?"})
+    assert result() == {"answer": "Blue"}
+    assert not questions.asking and answered(page) == []  # the page closed it itself
+
+
+def test_an_answer_typed_in_tai_closes_the_question_on_the_page():
+    from tai.agent.awd_ask import PageQuestions, Question
+
+    page = FakePage()
+    questions = PageQuestions(client(page))
+    result = asking(questions, Question("Name?"))
+    assert questions.answer_here("Anna")
+    assert result() == {"answer": "Anna"}
+    for _ in range(250):
+        if answered(page):
+            break
+        threading.Event().wait(0.01)
+    assert answered(page) == [{"text": "Anna", "id": "q1"}]
+    assert not questions.answer_here("late")  # nothing is asked now
+
+
+def test_esc_and_timeouts_stop_waiting_and_close_the_question():
+    from tai.agent.awd_ask import CANCELLED, PageQuestions, Question
+
+    page = FakePage()
+    questions = PageQuestions(client(page))
+    result = asking(questions, Question("Go on?"))
+    questions.cancel()
+    assert result() == {"error": "interrupted"}
+    assert asking(questions, Question("Still there?", timeout=0.3))() == {"error": "no answer within 0s"}
+    assert [b["text"] for b in answered(page)] == [CANCELLED, CANCELLED]
+
+
+def test_the_ask_tool_in_the_tui_takes_an_answer_typed_in_tai(tmp_path):
+    from test_agent_tui import make_app as tui_app, send, texts, wait_until
+    from tai.agent.awd_ask import PageQuestions, make_page_ask_tool
+
+    async def main():
+        page = FakePage()
+        app = tui_app(tmp_path, tool_reply("ask", {"question": "Which name?", "choices": ["Anna", "Bo"]}),
+                      text_reply("Using Bo."))
+        app.info.awd = r = reporter(page)
+        questions = PageQuestions(r.client)
+        r.answers, app.awd.questions = questions.take, questions
+        app.agent.config.tools["ask"] = make_page_ask_tool(questions)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await send(pilot, "greet")
+            await wait_until(pilot, lambda: questions.asking and "Answer there, or type" in texts(app))
+            await send(pilot, "Bo")
+            await wait_until(pilot, lambda: not app.busy)
+        r.close()
+        result = next(m for m in app.agent.messages if m["role"] == "tool")
+        assert result["content"] == "The user answered: Bo"
+    asyncio.run(main())
+
+
+def test_the_reporter_gives_answers_to_the_questions_and_the_rest_to_the_agent():
+    page = FakePage()
+    page.inbox = [{"id": "a", "text": "Bo", "re": "Which name?"}, {"id": "b", "text": "also hi"}]
+    r = reporter(page)
+    got, taken = [], []
+    r.on_message = got.append
+    r.answers = lambda m: m.get("re") == "Which name?" and not taken.append(m["text"])
+    r.start()
+    for _ in range(250):
+        if len(page.read) == 2:
+            break
+        threading.Event().wait(0.02)
+    r.close()
+    assert taken == ["Bo"] and got == ["also hi"]

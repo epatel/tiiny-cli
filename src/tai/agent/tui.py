@@ -456,6 +456,9 @@ class AgentApp(App):
             cmd, _, arg = text[1:].partition(" ")
             self._command(cmd, arg.strip())
             return
+        if self.busy and self.awd.answer(text):
+            self._add(Static(Text(f"› {text}"), classes="user"))
+            return
         if self.refuse_busy():
             return
         self.awd.typed(text)
@@ -882,6 +885,7 @@ class AgentApp(App):
             self.notify("Interrupt first (Esc).", severity="warning")
             return
         self.agent.clear()
+        self.awd.cleared()
         self.info.on_clear()
         self.log_view.remove_children()
         self.tokens = 0

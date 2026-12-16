@@ -46,6 +46,7 @@ class Task(NamedTuple):
     """A row of the plan the page shows."""
     title: str
     status: str  # pending | in_progress | done | skipped …
+    subtasks: tuple[Task, ...] = ()
 
 
 Rows = list[Task]
@@ -123,14 +124,33 @@ class Plan:
 
     def calls(self, goal: str, rows: Rows) -> list[Call]:
         """The API calls that bring the page from this plan to (goal, rows); updates self."""
-        if [t.title for t in rows] != [t.title for t in self.rows] or goal != self.goal:
-            calls = [Call("PUT", "/plan", {"goal": goal, "tasks": [
-                {"id": str(i), **t._asdict()} for i, t in enumerate(rows, 1)]})]
+        new, old = _flat(rows), _flat(self.rows)
+        if [(i, t.title) for i, t in new] != [(i, t.title) for i, t in old] or goal != self.goal:
+            calls = [Call("PUT", "/plan", {"goal": goal, "tasks": _tasks_json(rows)})]
         else:
-            calls = [Call("PATCH", f"/tasks/{i}", {"status": new.status})
-                     for i, (new, old) in enumerate(zip(rows, self.rows), 1) if new.status != old.status]
+            calls = [Call("PATCH", f"/tasks/{i}", {"status": t.status})
+                     for (i, t), (_, was) in zip(new, old) if t.status != was.status]
         self.goal, self.rows = goal, rows
         return calls
+
+
+def _flat(rows: Rows, prefix: str = "") -> list[tuple[str, Task]]:
+    """Every task with its id (1, 1.1, 1.2, 2, …), parents before their subtasks."""
+    out = []
+    for n, t in enumerate(rows, 1):
+        tid = f"{prefix}{n}"
+        out += [(tid, t), *_flat(list(t.subtasks), f"{tid}.")]
+    return out
+
+
+def _tasks_json(rows: Rows, prefix: str = "") -> list[dict]:
+    out = []
+    for n, t in enumerate(rows, 1):
+        item = {"id": f"{prefix}{n}", "title": t.title, "status": t.status}
+        if t.subtasks:
+            item["subtasks"] = _tasks_json(list(t.subtasks), f"{prefix}{n}.")
+        out.append(item)
+    return out
 
 
 class Reporter:
@@ -145,6 +165,8 @@ class Reporter:
         self._labels: dict[str, str] = {}  # call id -> label
         self._text = ""  # the agent's reply so far in this step
         self._plan = Plan()
+        self.answers: Callable[[dict], bool] = lambda message: False  # takes answers to the agent's questions
+        self._plan_lock = threading.Lock()  # plans come from the UI thread and the agent's
         self._failed = False
         self._threads = [threading.Thread(target=self._send_loop, daemon=True, name="awd-send"),
                          threading.Thread(target=self._read_loop, daemon=True, name="awd-read")]
@@ -178,9 +200,15 @@ class Reporter:
     def state(self, status: Status) -> None:
         self._out.put(Call("PATCH", "", {"state": status.state, "message": status.message[:200]}))
 
+    @property
+    def has_plan(self) -> bool:
+        """The page shows a plan of ours."""
+        return bool(self._plan.rows)
+
     def plan(self, goal: str, rows: Rows) -> None:
-        for call in self._plan.calls(goal, rows):
-            self._out.put(call)
+        with self._plan_lock:
+            for call in self._plan.calls(goal, rows):
+                self._out.put(call)
 
     def event(self, ev: Event) -> None:
         handler = {TextDelta: self._on_text, ToolStart: self._on_tool_start, ToolEnd: self._on_tool_end,
@@ -265,6 +293,8 @@ class Reporter:
         level = DETAIL.match(m["text"])
         if level:
             self.detail = level.group(1)
+            return
+        if self.answers(m):
             return
         self.on_message(page_text(m))
 
