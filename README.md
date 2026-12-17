@@ -142,7 +142,7 @@ All five were checked on the device (Qwen3.6, OmniVoice, Qwen3-Embedding).
 
 ## The coding agent: `tai agent`
 
-A full-screen coding agent that works in the current folder, on any installed model that supports tool use (e.g. Qwen3-Coder-Next or Qwen3.6; `tai config set default.agent …` picks one). It reads, searches and edits files, runs commands, makes images and video clips, and searches the web. It reads the project's `AGENTS.md` or `CLAUDE.md`.
+A full-screen coding agent that works in the current folder, on any installed model that supports tool use (e.g. Qwen3-Coder-Next or Qwen3.6; `tai config set default.agent …` picks one). It reads, searches and edits files, runs commands, makes images and video clips, and searches the web. Searching uses DuckDuckGo, which sometimes refuses automated searches; `tai config set agent.search brave` (with `BRAVE_API_KEY` set) or `… agent.search URL` (your own SearXNG instance, with JSON output turned on) picks another service. Fetched pages end with their links, so the agent follows them instead of guessing addresses. It reads the project's `AGENTS.md` or `CLAUDE.md`.
 
 ```sh
 tai agent                          # new session in this folder

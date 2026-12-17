@@ -22,6 +22,7 @@ from tai.agent.tools import TOOLS, Tool, ToolContext
 from tai.agent.media import MediaContext, media_tools
 from tai.agent.awd_ask import PageQuestions, make_page_ask_tool
 from tai.agent.plan import HINT as PLAN_HINT, make_plan_tool
+from tai.agent.search import engine as search_engine
 from tai.agent.web import web_tools
 from tai.agent.tui import AgentApp, AppInfo, TuiLoaderUI
 from tai.agent.viewer import Viewer
@@ -125,8 +126,9 @@ def open_session(app, session: SessionRef, model: str | None, root: Path) -> Age
     return AgentSession(row["id"], app.agent_model(model or row["model"]), store.raw_messages(row["id"]), root)
 
 
-def load_extensions(root: Path, use_mcp: bool = True) -> Extensions:
-    tools = dict(TOOLS) | web_tools()
+def load_extensions(root: Path, use_mcp: bool = True, search: str | None = None) -> Extensions:
+    """``search``: the ``agent.search`` setting (which engine web_search uses)."""
+    tools = dict(TOOLS) | web_tools(search_engine(search))
     found = skills.discover(root)
     if found:
         tools["skill"] = skills.skill_tool(found)
@@ -166,7 +168,7 @@ def run_agent(app, req: AgentRequest) -> None:
     app.unsaved(req.session)
     s = open_session(app, req.session, req.model, root)
     app.ensure_loaded(s.model)
-    ext = load_extensions(root, use_mcp=not req.no_mcp)
+    ext = load_extensions(root, use_mcp=not req.no_mcp, search=app.store.get_setting("agent.search"))
     viewer = Viewer()  # starts on first use (show / ask / image / `/view`)
     try:
         media = MediaContext(app.client, viewer, agent_model=s.model.id)

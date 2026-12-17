@@ -53,6 +53,7 @@ SETTING_KEYS = {
     "agent.max_steps",  # off or a number >= 10 — model calls per `tai agent` turn (default 200; no limit in phases)
     "agent.recheck",  # on|off — `tai agent` checks its work against the task's requirements before a turn ends (on)
     "agent.awd",  # on|off|URL — `tai agent` reports to an Agent Work Display page (off; on = http://127.0.0.1:8765)
+    "agent.search",  # duckduckgo|brave|URL — `tai agent`'s web_search (duckduckgo; brave needs BRAVE_API_KEY; URL = SearXNG)
     "agent.permissions",  # project|ask — `tai agent`: project edits and sandboxed commands run unasked (project)
     "show_thinking",  # on|off — print reasoning in `tai chat` (off: a "thinking…" spinner; `/think show|hide`)
     "tts.instruct",  # default voice-design instruct, e.g. "female, british accent"
@@ -729,6 +730,8 @@ SETTING_CHECKS = {  # key: (check, what a valid value is)
     "agent.recheck": (_on_off, "on or off"),
     "agent.permissions": (lambda v: v in ("project", "ask"), "project or ask"),
     "agent.awd": (lambda v: v in ("on", "off") or v.startswith(("http://", "https://")), "on, off or a URL"),
+    "agent.search": (lambda v: v in ("duckduckgo", "brave") or v.startswith(("http://", "https://")),
+                     "duckduckgo, brave or the URL of a SearXNG instance"),
     "show_thinking": (_on_off, "on or off"),
     "agent.compact": (_off_or_number(50, 95), "off or a percentage from 50 to 95"),
     "agent.max_steps": (_off_or_number(10), "off or a number of at least 10"),
