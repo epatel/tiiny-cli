@@ -359,6 +359,12 @@ def test_a_permission_question_shows_as_waiting(tmp_path):
 
 
 # -- the plan tool (step 2) --------------------------------------------------------------
+def test_plan_hint_names_the_tool():
+    from tai.agent.plan import HINT, TaskList, make_plan_tool
+
+    assert f"`{make_plan_tool(TaskList()).name}`" in HINT
+
+
 def test_plan_tool_keeps_the_list_and_checks_numbers(tmp_path):
     from tai.agent.plan import TaskList, make_plan_tool
     from tai.agent.tools import ToolError

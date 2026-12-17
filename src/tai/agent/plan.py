@@ -19,6 +19,9 @@ DESCRIPTION = ("Keep a short task list that the user follows on a page while you
                "you finished with `done`. Send `tasks` again when the plan changes. Skip it for a quick answer "
                "or a one-step change.")
 
+# The one prompt line the work display adds: in one live run the model never called `plan` without it.
+HINT = ("\n# Work display\nThe user follows your work on a page: for a task with several steps, first list the steps "
+        "with the `plan` tool, then mark each one as you start and finish it.\n")
 MARKS = {"pending": " ", "in_progress": ">", "done": "x"}
 
 

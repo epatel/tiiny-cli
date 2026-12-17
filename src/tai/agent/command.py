@@ -21,7 +21,7 @@ from tai.agent.shell import sandbox_prefix
 from tai.agent.tools import TOOLS, Tool, ToolContext
 from tai.agent.media import MediaContext, media_tools
 from tai.agent.awd_ask import PageQuestions, make_page_ask_tool
-from tai.agent.plan import make_plan_tool
+from tai.agent.plan import HINT as PLAN_HINT, make_plan_tool
 from tai.agent.web import web_tools
 from tai.agent.tui import AgentApp, AppInfo, TuiLoaderUI
 from tai.agent.viewer import Viewer
@@ -177,6 +177,7 @@ def run_agent(app, req: AgentRequest) -> None:
             reporter.changes = lambda name: _asks(ui.agent.config.tools.get(name))
             ui.info.awd = reporter
             ui.agent.config.tools["plan"] = make_plan_tool(ui.awd.tasks)  # only with a page to show it
+            ui.agent.config.system += PLAN_HINT
             questions = PageQuestions(reporter.client)  # the agent's questions go to the page, not the viewer
             reporter.answers = questions.take
             ui.awd.questions = questions
