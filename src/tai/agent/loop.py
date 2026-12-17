@@ -20,7 +20,7 @@ from typing import Protocol
 
 from tai.agent.nudges import Nudges
 from tai.agent.tools import TOOLS, Preview, Tool, ToolContext, ToolError
-from tai.client import TiinyError
+from tai.client import StreamAbort, TiinyError
 
 MAX_STEPS = 200  # model calls per user turn (a runaway guard); 0 = no limit
 DENIED = "The user denied this tool call. Do not retry it; ask what to do instead or take another approach."
@@ -279,6 +279,7 @@ class Agent:
         # it out). Should load it again or raise TiinyError. None = just fail the turn.
         self.reload_model: Callable[[], None] | None = None
         self.on_cancel: list[Callable[[], None]] = []  # e.g. release a question waiting in the viewer
+        self._abort: StreamAbort | None = None  # the model request in flight, ended by cancel()
         # Calls that need no permission although their tool asks (e.g. writes in a phase's work folder).
         self.auto_allow: Callable[[Tool, dict], bool] | None = None
         self.budget: Budget | None = None  # context limits for this run (phased work); None = none
@@ -298,6 +299,8 @@ class Agent:
     def cancel(self) -> None:
         """Stop the current turn at the next safe point (between chunks or tools)."""
         self._cancel.set()
+        if self._abort is not None:
+            self._abort.fire()  # also when the device is silent: no chunk would come to check the flag
         for hook in self.on_cancel:
             hook()
 
@@ -439,8 +442,11 @@ class Agent:
                  *self._sendable(self.messages if messages is None else messages)]
         tools = [t.spec() for t in self.config.tools.values()]
         # return_progress: the device then streams prompt_progress while it reads the prompt
+        self._abort = StreamAbort()
+        if self._cancel.is_set():
+            self._abort.fire()
         stream = self.client.chat_stream(self.config.model_id, convo, tools=tools, return_progress=True,
-                                         **self.config.extra)
+                                         abort=self._abort, **self.config.extra)
         with closing(stream):  # closing the generator ends the HTTP stream on interrupt
             for chunk in stream:
                 if self._cancel.is_set():

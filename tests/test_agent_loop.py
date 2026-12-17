@@ -1,13 +1,17 @@
 """Agent loop against a fake streaming client: tool calls, permissions, interrupts."""
 
 import json
+import socket
+import threading
+import time
 
 import pytest
 
 from tai.agent.loop import (DENIED, Agent, AgentConfig, Decision, Notice, ReasoningDelta, TextDelta, ToolEnd,
                             PromptProgress, ToolCallProgress, ToolStart, Transcript, TurnEnd, Usage)
 from tai.agent.tools import ToolContext
-from tai.client import TiinyError
+from tai.client import TiinyClient, TiinyError
+from tai.config import Settings
 
 
 def text_reply(*parts):
@@ -257,3 +261,41 @@ def test_tool_call_progress_while_arguments_stream(project):
     assert [p.name for p in progress] == ["read"] * 3
     assert [p.chars for p in progress] == [0, 5, len('{"path": "a.txt"}')]
     assert events.index(progress[-1]) < next(i for i, e in enumerate(events) if isinstance(e, ToolStart))
+
+
+@pytest.fixture
+def silent_device():
+    """A device that takes the chat request, sends the stream's headers and then nothing, like one
+    still reading a long prompt. Mocked HTTP can't block a read, so this is a real socket."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    held, asked = [], threading.Event()
+
+    def serve():
+        conn, _ = server.accept()
+        conn.recv(65536)
+        conn.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+        held.append(conn)
+        asked.set()
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"127.0.0.1:{server.getsockname()[1]}", asked
+    for conn in held:
+        conn.close()
+    server.close()
+
+
+def test_cancel_ends_a_request_the_device_is_silent_on(project, silent_device):
+    address, asked = silent_device
+    client = TiinyClient(Settings(device=address, token="tok"))
+    agent = Agent(client, AgentConfig("m", "sys", ToolContext(project)), lambda *a: Decision.ALLOW)
+    events = []
+    turn = threading.Thread(target=lambda: events.extend(agent.run("hi")), daemon=True)
+    turn.start()
+    assert asked.wait(5)
+    time.sleep(0.2)  # the stream's headers are read; its next read waits
+    agent.cancel()
+    turn.join(5)  # before the fix: blocked until the read timed out (minutes), so quitting hung
+    assert not turn.is_alive()
+    assert events[-1] == TurnEnd("interrupted")

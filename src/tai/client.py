@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -103,6 +105,38 @@ CONNECT_RETRIES = 2  # extra connection attempts (at once, then 0.5 s later); a 
 CONNECT_TIMEOUT = 5.0  # per attempt, so a device that is off is reported after ~15 s
 
 
+class StreamAbort:
+    """Ends a streamed reply from another thread (Esc, quitting). A read waiting on a device that
+    sends nothing yet (reading a long prompt, or busy with another client) doesn't see a cancel
+    flag, and closing the response doesn't wake it either: shutting the socket down does, at once.
+    Without it, quitting mid-request left tai running until the read timed out (minutes)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sock: socket.socket | None = None
+        self.fired = False
+
+    def attach(self, response: httpx.Response) -> None:
+        stream = response.extensions.get("network_stream")
+        sock = stream.get_extra_info("socket") if stream is not None else None
+        with self._lock:
+            self._sock = sock
+            if self.fired:
+                self._shutdown()
+
+    def fire(self) -> None:
+        with self._lock:
+            self.fired = True
+            self._shutdown()
+
+    def _shutdown(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # already closed
+
+
 class TiinyClient:
     def __init__(self, settings: Settings, http: httpx.Client | None = None):
         self.settings = settings
@@ -121,8 +155,10 @@ class TiinyClient:
             raise _err(r)
         return r.json()
 
-    def _sse(self, method: str, path: str, **kw) -> Iterator[tuple[str, str]]:
+    def _sse(self, method: str, path: str, abort: StreamAbort | None = None, **kw) -> Iterator[tuple[str, str]]:
         with self.http.stream(method, path, **kw) as r:
+            if abort is not None:
+                abort.attach(r)
             if r.status_code >= 400:
                 r.read()
                 raise _err(r)
@@ -310,14 +346,17 @@ class TiinyClient:
         body = {"model": model, "messages": messages, "stream": False, **extra}
         return self._json("POST", "/v1/chat/completions", json=body)
 
-    def chat_stream(self, model: str, messages: list[dict], **extra) -> Iterator[dict]:
+    def chat_stream(self, model: str, messages: list[dict], abort: StreamAbort | None = None,
+                    **extra) -> Iterator[dict]:
         """Chunks of a streamed chat reply. Raises TiinyError when the device sends an error chunk
         the stream stops before ``[DONE]`` (seen: a reply cut off mid tool call, then empty
-        replies for a few seconds), or no data arrives for a while, so a broken reply isn't taken for a finished one."""
+        replies for a few seconds), or no data arrives for a while, so a broken reply isn't taken for a finished one.
+        ``abort``: fired from another thread, the stream just ends."""
         body = {"model": model, "messages": messages, "stream": True, **extra}
         idle = STREAM_IDLE_PROGRESS if extra.get("return_progress") else STREAM_IDLE
+        abort = abort or StreamAbort()
         try:
-            for _event, data in self._sse("POST", "/v1/chat/completions", json=body,
+            for _event, data in self._sse("POST", "/v1/chat/completions", abort=abort, json=body,
                                           timeout=httpx.Timeout(30.0, connect=CONNECT_TIMEOUT, read=idle)):
                 if data.strip() == "[DONE]":
                     return
@@ -326,8 +365,11 @@ class TiinyClient:
                     raise TiinyError(f"the device sent an error mid-reply: {_message(chunk['error'])}")
                 yield chunk
         except httpx.TransportError as e:
-            raise TiinyError(f"the connection to the device broke mid-reply: {e}") from e
-        raise TiinyError("the device ended the reply early (no [DONE]): it may be overloaded or restarting")
+            if not abort.fired:
+                raise TiinyError(f"the connection to the device broke mid-reply: {e}") from e
+            return
+        if not abort.fired:
+            raise TiinyError("the device ended the reply early (no [DONE]): it may be overloaded or restarting")
 
     def embed(self, model: str, inputs: list[str], **extra) -> dict:
         return self._json("POST", "/v1/embeddings", json={"model": model, "input": inputs, **extra})
