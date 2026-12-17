@@ -142,7 +142,7 @@ All five were checked on the device (Qwen3.6, OmniVoice, Qwen3-Embedding).
 
 ## The coding agent: `tai agent`
 
-A full-screen coding agent that works in the current folder, on any installed model that supports tool use (e.g. Qwen3-Coder-Next or Qwen3.6; `tai config set default.agent …` picks one). It reads, searches and edits files, runs commands, makes images and video clips, and searches the web. It reads the project's `AGENTS.md` or `CLAUDE.md`.
+A full-screen coding agent that works in the current folder, on any installed model that supports tool use (e.g. Qwen3-Coder-Next or Qwen3.6; `tai config set default.agent …` picks one). It reads, searches and edits files, runs commands, makes images and video clips, and searches the web. Searching uses DuckDuckGo, which sometimes refuses automated searches; `tai config set agent.search brave` (with `BRAVE_API_KEY` set) or `… agent.search URL` (your own SearXNG instance, with JSON output turned on) picks another service. Fetched pages end with their links, so the agent follows them instead of guessing addresses. It reads the project's `AGENTS.md` or `CLAUDE.md`.
 
 ```sh
 tai agent                          # new session in this folder
@@ -228,6 +228,8 @@ Each phase sees only the work folder and the handoffs, never the earlier convers
 **Quitting.** `/exit`, closing the terminal or `kill` ends the agent and stops the commands it left running.
 
 **Media and the viewer.** The agent can make images (`image` tool) and short video clips (`video`, several minutes each). Pictures, sound, video, 3D models and questions with choices open in a local browser page. Web pages and documents the agent shows wait there until you type `/view`. An HTML file it shows runs there as a real page, with the scripts, styles and images in its folder. When a model doesn't fit next to the agent's own, it asks before unloading anything and reloads the agent's model afterwards.
+
+**Agent Work Display.** tai can report the agent's work to an [Agent Work Display](https://github.com/epatel/ai-work-display) page, which shows what an agent is doing and lets you send it messages from the browser. tai reports for the agent; the model gets only one extra line, asking it to list the steps of a bigger task with its `plan` tool. The page shows what you type, the agent's edits and commands (how many depends on the page's detail setting), its reply at the end of each turn, its state (working, idle, waiting for you in tai, error), and the wishes of `/split` or the phases of `/phase` as a plan. A message you send from the page reaches the agent after its current step, or starts a turn when it is idle. Images sent from the page are not passed on yet. With the page on, the agent also gets a `plan` tool for a task list of its own (shown as the plan, or under the current wish or phase), and its `ask` tool puts the question on the page with answer buttons: answer there, or type the answer in tai. Turn it on with `tai agent --awd` (`http://127.0.0.1:8765`) or `tai config set agent.awd on` (or a URL such as `http://127.0.0.1:9009`); `--no-awd` skips it for one run. The tab is named after the project folder.
 
 **MCP servers and skills.** MCP servers come from the project's `.mcp.json` (Claude Code's format) and `~/.config/tai/mcp.json`. Their tools ask first unless the server marks them read-only. Skills come from `.claude/skills/`, `~/.claude/skills/` and `~/.config/tai/skills/`, so they are shared with Claude Code. `tai mcp` and `tai skills` list them; `tai agent --no-mcp` skips MCP.
 

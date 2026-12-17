@@ -14,12 +14,15 @@ from pathlib import Path
 
 import click
 
-from tai.agent import compact, mcp_client, skills
+from tai.agent import awd, compact, mcp_client, skills
 from tai.agent.loop import MAX_STEPS, Agent, AgentConfig, Decision, Transcript
 from tai.agent.prompt import system_prompt
 from tai.agent.shell import sandbox_prefix
 from tai.agent.tools import TOOLS, Tool, ToolContext
 from tai.agent.media import MediaContext, media_tools
+from tai.agent.awd_ask import PageQuestions, make_page_ask_tool
+from tai.agent.plan import HINT as PLAN_HINT, make_plan_tool
+from tai.agent.search import engine as search_engine
 from tai.agent.web import web_tools
 from tai.agent.tui import AgentApp, AppInfo, TuiLoaderUI
 from tai.agent.viewer import Viewer
@@ -123,8 +126,9 @@ def open_session(app, session: SessionRef, model: str | None, root: Path) -> Age
     return AgentSession(row["id"], app.agent_model(model or row["model"]), store.raw_messages(row["id"]), root)
 
 
-def load_extensions(root: Path, use_mcp: bool = True) -> Extensions:
-    tools = dict(TOOLS) | web_tools()
+def load_extensions(root: Path, use_mcp: bool = True, search: str | None = None) -> Extensions:
+    """``search``: the ``agent.search`` setting (which engine web_search uses)."""
+    tools = dict(TOOLS) | web_tools(search_engine(search))
     found = skills.discover(root)
     if found:
         tools["skill"] = skills.skill_tool(found)
@@ -164,12 +168,23 @@ def run_agent(app, req: AgentRequest) -> None:
     app.unsaved(req.session)
     s = open_session(app, req.session, req.model, root)
     app.ensure_loaded(s.model)
-    ext = load_extensions(root, use_mcp=not req.no_mcp)
+    ext = load_extensions(root, use_mcp=not req.no_mcp, search=app.store.get_setting("agent.search"))
     viewer = Viewer()  # starts on first use (show / ask / image / `/view`)
     try:
         media = MediaContext(app.client, viewer, agent_model=s.model.id)
         ext.tools.update(media_tools(media))
+        reporter = work_display(app, req, root)
         ui = _build_app(app, s, ext, req)
+        if reporter is not None:
+            reporter.changes = lambda name: _asks(ui.agent.config.tools.get(name))
+            ui.info.awd = reporter
+            ui.agent.config.tools["plan"] = make_plan_tool(ui.awd.tasks)  # only with a page to show it
+            ui.agent.config.system += PLAN_HINT
+            questions = PageQuestions(reporter.client)  # the agent's questions go to the page, not the viewer
+            reporter.answers = questions.take
+            ui.awd.questions = questions
+            ui.agent.config.tools["ask"] = make_page_ask_tool(questions)
+            ui.agent.on_cancel.append(questions.cancel)
         jobs = ui.agent.config.ctx.jobs
         ui.agent.on_cancel.extend([viewer.cancel_asks, media.cancel.set, jobs.interrupt])
         ui.info.open_viewer = lambda: _open_viewer(viewer)
@@ -178,6 +193,7 @@ def run_agent(app, req: AgentRequest) -> None:
             ui.run()
         finally:
             jobs.stop_all()
+            ui.awd.close()
     finally:
         viewer.close()
         ext.close()
@@ -187,6 +203,32 @@ def run_agent(app, req: AgentRequest) -> None:
 # Kept apart because reasoning that is fine in a chat can push agent steps past the device's
 # 10-minute request limit (Qwen3.8-27B: 398 s for a fix that took 12 s without it).
 AGENT_THINK_SETTINGS = ("agent.think", "think")
+
+
+def _asks(tool: Tool | None) -> bool:
+    """A tool that can change things (it has a permission group), so the work display logs its calls."""
+    return tool is not None and tool.grant is not None
+
+
+def awd_url(app, req: AgentRequest) -> str | None:
+    """Where to report: --awd/--no-awd, else `agent.awd` (on, off or a URL; default off)."""
+    value = app.store.get_setting("agent.awd") or "off"
+    wanted = value != "off" if req.awd is None else req.awd
+    if not wanted:
+        return None
+    return value if value.startswith(("http://", "https://")) else awd.DEFAULT_URL
+
+
+def work_display(app, req: AgentRequest, root: Path) -> awd.Reporter | None:
+    """A reporter for the work display, or None (not asked for, or the page can't be reached)."""
+    url = awd_url(app, req)
+    if url is None:
+        return None
+    try:
+        return awd.connect(url, root.name, changes=lambda name: False)
+    except awd.AwdError as e:
+        click.echo(f"warning: not reporting to the work display: {e}", err=True)
+        return None
 
 
 def _build_app(app, s: AgentSession, ext: Extensions, req: AgentRequest) -> AgentApp:

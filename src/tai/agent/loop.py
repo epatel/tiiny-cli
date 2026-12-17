@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import queue
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import closing
@@ -24,6 +25,8 @@ from tai.client import TiinyError
 MAX_STEPS = 200  # model calls per user turn (a runaway guard); 0 = no limit
 DENIED = "The user denied this tool call. Do not retry it; ask what to do instead or take another approach."
 INTERRUPTED = "Interrupted by the user before this tool ran."
+HEARD = "The user sent this while you were working:\n{text}"
+FROM_PAGE = "Message from the page: "  # the notice for an inbox message
 
 
 class Decision(Enum):
@@ -284,6 +287,9 @@ class Agent:
         self._end: TurnEnd | None = None  # a tool asked to end the turn (end_turn)
         self.compactor: Compactor | None = None  # compacts the conversation when the context fills up
         self.nudges = Nudges()
+        # Messages from the person that arrive while a turn runs (the work display page): the model
+        # gets them after its current step. Any left over go in front of the next turn's text.
+        self.inbox: queue.SimpleQueue[str] = queue.SimpleQueue()
 
     @property
     def messages(self) -> list[dict]:
@@ -324,6 +330,8 @@ class Agent:
     def run(self, text: str) -> Iterator[Event]:
         self.start_turn()
         yield from self._compact_if_due()
+        for heard in self.take_inbox():
+            self._append({"role": "user", "content": heard})
         self._append({"role": "user", "content": text})
         self.nudges.new_turn(text)
         try:
@@ -360,6 +368,11 @@ class Agent:
             return [TurnEnd("interrupted")], True
         if self._end is not None:
             return [self._end], True
+        heard = self.take_inbox()
+        if heard:
+            for text in heard:
+                self._append({"role": "user", "content": HEARD.format(text=text)})
+            return [Notice(FROM_PAGE + text) for text in heard], False
         if not calls:
             return self._no_calls()
         ask = self.nudges.after_step() if self.config.nudges else None
@@ -367,6 +380,13 @@ class Agent:
             self._append({"role": "user", "content": ask})
             return [Notice("The model ran the same check again and again — asked it whether the work is done")], False
         return self._budget_events()
+
+    def take_inbox(self) -> list[str]:
+        """The messages waiting in ``inbox``; empties it."""
+        taken = []
+        while not self.inbox.empty():
+            taken.append(self.inbox.get_nowait())
+        return taken
 
     def _no_calls(self) -> tuple[list[Event], bool]:
         """A reply without tool calls ends the turn, unless it only announced what it would do, or the

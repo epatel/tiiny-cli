@@ -52,6 +52,8 @@ SETTING_KEYS = {
     "agent.compact",  # off or 50-95 — % of the context window at which `tai agent` compacts (default 85)
     "agent.max_steps",  # off or a number >= 10 — model calls per `tai agent` turn (default 200; no limit in phases)
     "agent.recheck",  # on|off — `tai agent` checks its work against the task's requirements before a turn ends (on)
+    "agent.awd",  # on|off|URL — `tai agent` reports to an Agent Work Display page (off; on = http://127.0.0.1:8765)
+    "agent.search",  # duckduckgo|brave|URL — `tai agent`'s web_search (duckduckgo; brave needs BRAVE_API_KEY; URL = SearXNG)
     "agent.permissions",  # project|ask — `tai agent`: project edits and sandboxed commands run unasked (project)
     "show_thinking",  # on|off — print reasoning in `tai chat` (off: a "thinking…" spinner; `/think show|hide`)
     "tts.instruct",  # default voice-design instruct, e.g. "female, british accent"
@@ -727,6 +729,9 @@ SETTING_CHECKS = {  # key: (check, what a valid value is)
     "agent.think": (_on_off, "on or off"),
     "agent.recheck": (_on_off, "on or off"),
     "agent.permissions": (lambda v: v in ("project", "ask"), "project or ask"),
+    "agent.awd": (lambda v: v in ("on", "off") or v.startswith(("http://", "https://")), "on, off or a URL"),
+    "agent.search": (lambda v: v in ("duckduckgo", "brave") or v.startswith(("http://", "https://")),
+                     "duckduckgo, brave or the URL of a SearXNG instance"),
     "show_thinking": (_on_off, "on or off"),
     "agent.compact": (_off_or_number(50, 95), "off or a percentage from 50 to 95"),
     "agent.max_steps": (_off_or_number(10), "off or a number of at least 10"),
@@ -938,7 +943,9 @@ def _resume_session(app: App, ref: str | None, opts: ChatOptions) -> SessionStat
               help="Toggle reasoning (default: the agent.think setting, else think, else the model's own).")
 @click.option("--phase", is_flag=True, help="Phased work on TASK: explore, plan, then the phases the plan defines.")
 @click.option("--split", is_flag=True, help="Build the wishes in TASK one at a time; you approve the list first.")
-@bundle("req", AgentRequest, "task", "model", "resume", "cont", "no_mcp", "no_save", "think", "phase", "split")
+@click.option("--awd/--no-awd", default=None,
+              help="Report to an Agent Work Display page (default: the agent.awd setting).")
+@bundle("req", AgentRequest, "task", "model", "resume", "cont", "no_mcp", "no_save", "think", "phase", "split", "awd")
 @pass_app
 def agent(app: App, req: AgentRequest):
     """Coding agent in a full-screen UI: reads, edits and runs commands in this folder.
