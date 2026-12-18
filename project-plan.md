@@ -124,6 +124,7 @@ One line each; the how and why live in the cards and the code.
 - 2026-12-17 — Esc and quitting end a model request the device is silent on (`StreamAbort` shuts the socket down): before, the cancel was only seen at the next chunk, so quitting mid-request could hang for minutes. Found in a live run; user go-ahead.
 - 2026-12-17 — Version 0.8.0, tagged `v0.8.0` (`tai agent --awd`: Agent Work Display reporting, `plan` tool, questions on the page; `agent.search` and the web_fetch fixes; Esc and quitting end a silent model request). User request.
 - 2026-12-18 — A tool call without a required argument isn't run; the error says what is missing and what came (Gemma 4 left `path` out of `write` after a long post, and the bare `'path'` error made it repeat 4×). Checked by replaying the failed call to gemma: it then sent both. User report.
+- 2026-12-18 — Version 0.8.1, tagged `v0.8.1` (a tool call missing a required argument says what is missing; Gemma 4 left `path` out of `write`). User request.
 - 2026-12-13 — Version 0.6.2, never tagged or released (`agent.permissions` can be set; "can't reach" names the address's source). User request.
 - 2026-11-29 — Version 0.4.0, tagged `v0.4.0` (`tai serve` forwards the device's Anthropic and Ollama gateways). User request.
 - 2026-11-29 — Version 0.3.0, tagged `v0.3.0` (TiinyOS 1.1.1 support, `tai imports`, `--effort`, `--hf-token`, `tai top` fix). User request.
