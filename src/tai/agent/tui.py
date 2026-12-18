@@ -182,6 +182,11 @@ class MessageView(MarkdownView):
         # Markdown's own mount handler (textual calls it too) applies the constructor text.
         self.call_after_refresh(self._reapply)
 
+    @property
+    def latest(self) -> str:
+        """The text it shows, also in the moment between mounting and the next refresh."""
+        return self._latest
+
     def _reapply(self) -> None:
         if self.source != self._latest:
             self.update(self._latest)

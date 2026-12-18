@@ -13,7 +13,7 @@ from textual.widgets import Static
 
 from tai.agent.loop import Agent, AgentConfig, Decision, Transcript
 from tai.agent.tools import ToolContext
-from tai.agent.tui import AgentApp, AppInfo, PermissionScreen
+from tai.agent.tui import AgentApp, AppInfo, MessageView, PermissionScreen
 
 
 def text_reply(*parts):
@@ -41,7 +41,9 @@ def make_app(root, *replies, messages=None, initial=None, on_clear=lambda: None)
 
 
 def texts(app):
-    out = [md.source for md in app.query(MarkdownView)]  # assistant messages and notes
+    # assistant messages and notes; a reply's text reaches its view one refresh after mounting,
+    # which on a slow runner can be after the turn ended (flaky on CI, Python 3.10)
+    out = [md.latest if isinstance(md, MessageView) else md.source for md in app.query(MarkdownView)]
     for w in app.query(Static):
         if not any(isinstance(a, MarkdownView) for a in w.ancestors):
             c = w.content
