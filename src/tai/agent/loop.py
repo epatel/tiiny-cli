@@ -234,6 +234,16 @@ class _Call:
         return {**self.raw, "function": {**self.raw["function"], "arguments": "{}"}}
 
 
+def _missing_text(tool: Tool, args: dict, missing: list[str]) -> str:
+    """Says what the call lacked and what it had: a bare KeyError ('path') made the model repeat
+    the same call, a 3,600-character text each time."""
+    got = ", ".join(f"{k} ({len(v):,} characters)" if isinstance(v, str) and len(v) > 200 else k
+                    for k, v in args.items()) or "nothing"
+    need = ", ".join(tool.missing({}))
+    return (f"Error: {tool.name} was called without {', '.join(missing)}. It got: {got}. Nothing was done. "
+            f"Call {tool.name} again with every required argument ({need}); write the short ones first.")
+
+
 def model_missing(e: TiinyError) -> bool:
     """The device's ways of saying a model isn't loaded (404 model_not_found)."""
     text = str(e)
@@ -480,6 +490,8 @@ class Agent:
             return f"Error: unknown tool '{name}'. Available: {', '.join(self.config.tools)}", False, False
         if not isinstance(args, dict):
             return "Error: tool arguments were not valid JSON", False, False
+        if missing := tool.missing(args):
+            return _missing_text(tool, args, missing), False, False
         try:
             if not self._permitted(tool, args):
                 return DENIED, False, True

@@ -87,6 +87,12 @@ class Tool:
         return {"type": "function",
                 "function": {"name": self.name, "description": self.description, "parameters": schema}}
 
+    def missing(self, args: dict) -> list[str]:
+        """Required arguments the call left out. Gemma 4 writes `content` before `path` (keys in
+        alphabetical order) and, after a long text, sometimes closes the call without `path`."""
+        required = self.schema.get("required", []) if self.schema else self.required
+        return [k for k in required if k not in args]
+
     def summary(self, args: dict) -> str:
         """Short one-line label for the UI, e.g. `edit src/x.py`."""
         key = next((k for k in ("path", "command", "pattern", "name", "prompt", "question", "title")

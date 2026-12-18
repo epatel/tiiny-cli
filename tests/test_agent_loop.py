@@ -299,3 +299,13 @@ def test_cancel_ends_a_request_the_device_is_silent_on(project, silent_device):
     turn.join(5)  # before the fix: blocked until the read timed out (minutes), so quitting hung
     assert not turn.is_alive()
     assert events[-1] == TurnEnd("interrupted")
+
+
+def test_a_call_without_a_required_argument_says_what_is_missing(project):
+    # Gemma 4 after a long text: content first (alphabetical), then the call closed without path
+    agent, _, asked = make(project, tool_reply("write", {"content": "x" * 3600}), text_reply("ok"))
+    ends = [e for e in agent.run("write a post") if isinstance(e, ToolEnd)]
+    assert not ends[0].ok and asked == []  # not run, and nothing asked
+    assert ends[0].result == ("Error: write was called without path. It got: content (3,600 characters). "
+                              "Nothing was done. Call write again with every required argument (path, content); "
+                              "write the short ones first.")
