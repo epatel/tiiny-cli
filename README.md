@@ -10,7 +10,7 @@
 
 Use every model on your [Tiiny](https://www.tiiny.ai/) from the terminal, over Wi-Fi.
 
-Latest release: [tai 0.8.1](https://github.com/epatel/tiiny-cli/releases/tag/v0.8.1) (what's in it, how to install) · [all releases](https://github.com/epatel/tiiny-cli/releases)
+Latest release: [tai 0.8.2](https://github.com/epatel/tiiny-cli/releases/tag/v0.8.2) (what's in it, how to install) · [all releases](https://github.com/epatel/tiiny-cli/releases)
 
 ```
 $ tai models
