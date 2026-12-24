@@ -126,6 +126,7 @@ One line each; the how and why live in the cards and the code.
 - 2026-12-18 — A tool call without a required argument isn't run; the error says what is missing and what came (Gemma 4 left `path` out of `write` after a long post, and the bare `'path'` error made it repeat 4×). Checked by replaying the failed call to gemma: it then sent both. User report.
 - 2026-12-18 — Version 0.8.1, tagged `v0.8.1` (a tool call missing a required argument says what is missing; Gemma 4 left `path` out of `write`). User request.
 - 2026-12-18 — Version 0.8.2, tagged `v0.8.2` (fixes a TUI test that failed now and then on Python 3.10; no change to tai itself). User request.
+- 2026-12-24 — The device lists the NPU chip (NPU load, NPU memory) only while a model is loaded; not the update removing it. Comment and card tiinyos-app say so. User report.
 - 2026-12-13 — Version 0.6.2, never tagged or released (`agent.permissions` can be set; "can't reach" names the address's source). User request.
 - 2026-11-29 — Version 0.4.0, tagged `v0.4.0` (`tai serve` forwards the device's Anthropic and Ollama gateways). User request.
 - 2026-11-29 — Version 0.3.0, tagged `v0.3.0` (TiinyOS 1.1.1 support, `tai imports`, `--effort`, `--hf-token`, `tai top` fix). User request.

@@ -54,7 +54,7 @@ class Readings:
     """The raw answers of one poll: /sys/status, /models/npu/status, /models/running, the NPU chip's
     entry in /npu/status, all of /npu/status, and /sys/storage. {} for a route the device doesn't have:
     the update of 2026-11-28 removed /sys/status, and /npu/status lists no chip when ``hm_smi_available``
-    is false, so CPU and RAM then come from /npu/status and the disk from /sys/storage."""
+    is false (as when no model is loaded), so CPU and RAM then come from /npu/status and the disk from /sys/storage."""
     status: dict
     npu: dict
     running: dict
