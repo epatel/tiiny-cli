@@ -202,3 +202,39 @@ def test_a_wish_of_one_sentence_is_checked_with_what_the_user_answered():
         assert nudges.before_done() is None  # nothing changed
         nudges.after_tool("write", {"path": "x"}, "ok")
         assert nudges.before_done().splitlines()[-len(items):] == items
+
+
+def test_the_same_read_back_to_back_gets_one_question_then_is_stuck():
+    nudges = Nudges()
+    nudges.new_turn("Build the ledger.")
+    args, content = {"path": "lenses/program.qspec"}, "     1\tuse ../ext/cli"
+    asked = []
+    for _ in range(STOP_AT):
+        assert not nudges.repeats.stuck
+        nudges.after_tool("read", args, content)
+        asked.append(nudges.after_step())
+    questions = [text for text in asked if text]
+    assert len(questions) == 1 and asked.index(questions[0]) == ASK_AT - 1
+    assert "Stop calling read" in questions[0] and "Build the ledger." in questions[0]
+    assert nudges.repeats.stuck
+
+
+@pytest.mark.parametrize("between", [
+    ("read", {"path": "other.py"}, "x"),  # another call in between
+    ("write", {"path": "a.py", "content": "x"}, "ok")])  # an edit
+def test_other_calls_in_between_are_not_repeats(between):
+    nudges = Nudges()
+    nudges.new_turn("task")
+    for _ in range(STOP_AT):
+        nudges.after_tool("read", {"path": "a.py"}, "same")
+        nudges.after_tool(*between)
+    assert nudges.repeats.count < ASK_AT and not nudges.repeats.stuck
+
+
+def test_polling_a_job_or_a_changed_result_is_not_a_repeat():
+    nudges = Nudges()
+    nudges.new_turn("task")
+    for n in range(STOP_AT):
+        nudges.after_tool("job_output", {"job": 1}, "still running")
+        nudges.after_tool("read", {"path": "log.txt"}, f"line {n}")
+    assert nudges.repeats.count == 1 and not nudges.repeats.stuck

@@ -391,7 +391,7 @@ class Agent:
         ask = self.nudges.after_step() if self.config.nudges else None
         if ask is not None:
             self._append({"role": "user", "content": ask})
-            return [Notice("The model ran the same check again and again — asked it whether the work is done")], False
+            return [Notice("The model repeated the same call with the same result — asked it to go on, or to say whether the work is done")], False
         return self._budget_events()
 
     def take_inbox(self) -> list[str]:

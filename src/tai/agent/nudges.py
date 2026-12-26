@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from tai.agent.repeats import Repeats
+from tai.agent.repeats import Call, Repeats
 
 FIX_LOOP = 4  # failing runs of the same command in a row before the note
 MAX_CONTINUES = 2  # "continue" messages per turn (a model that keeps announcing is left alone)
@@ -138,6 +138,8 @@ class Nudges:
             self.edited = True
             self.repeats.reset()
         if name != "bash" or not isinstance(args, dict):
+            if name not in ("write", "edit"):
+                self.repeats.called(Call(name, args, result))
             return result
         command = " ".join(str(args.get("command", "")).split())
         self.repeats.ran(command, result)
