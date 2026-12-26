@@ -206,3 +206,29 @@ def test_every_setting_the_code_reads_can_be_set():
     src = Path(cli_mod.__file__).parent
     read = {k for f in src.rglob("*.py") for k in re.findall(r'get_setting\("([\w.]+)"\)', f.read_text())}
     assert "agent.permissions" in read and read <= cli_mod.SETTING_KEYS
+
+
+def test_ask_instructions_adds_the_folders_agents_file_after_the_system_prompt(fake, tmp_path, monkeypatch):
+    (tmp_path / "CLAUDE.md").write_text("claude rules")
+    (tmp_path / "AGENTS.md").write_text("use tabs")
+    monkeypatch.chdir(tmp_path)
+    run("ask", "-m", "coder", "-s", "be brief", "-i", "hi")
+    system = fake.requests[0]["messages"][0]
+    assert system["role"] == "system"
+    assert system["content"].startswith("be brief\n\n# Project instructions (AGENTS.md)")
+    assert "use tabs" in system["content"] and "claude rules" not in system["content"]
+
+
+def test_chat_instructions_is_saved_with_the_session(fake, tmp_path, monkeypatch):
+    (tmp_path / "CLAUDE.md").write_text("say hej")
+    monkeypatch.chdir(tmp_path)
+    run("chat", "-m", "coder", "-i", "-n", "work", input="first\n")
+    run("chat", "-c", input="second\n")
+    for req in fake.requests:
+        assert req["messages"][0]["content"] == "# Project instructions (CLAUDE.md)\n\nsay hej"
+
+
+def test_instructions_without_a_file_is_an_error(fake, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    r = CliRunner().invoke(cli_mod.cli, ["ask", "-i", "hi"])
+    assert r.exit_code == 2 and "no AGENTS.md or CLAUDE.md" in r.output and not fake.requests

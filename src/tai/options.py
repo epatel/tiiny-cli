@@ -88,14 +88,33 @@ class ChatOptions:
     effort: str | None = None  # reasoning_effort, for models whose catalog lists levels
 
 
+def with_instructions(f):
+    """Pop the -i/--instructions flag and add the folder's AGENTS.md / CLAUDE.md to ``system``."""
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        if kwargs.pop("instructions"):
+            from tai.agent.prompt import INSTRUCTION_FILES, project_instructions
+
+            found = project_instructions(Path.cwd()).strip()
+            if not found:
+                raise click.UsageError(f"-i: no {' or '.join(INSTRUCTION_FILES)} in {Path.cwd()}.")
+            kwargs["system"] = "\n\n".join(filter(None, [kwargs["system"], found]))
+        return f(*args, **kwargs)
+    return wrapper
+
+
 def chat_options(f):
-    """Add -m/--model, -s/--system, --think/--no-think, --effort and -x as ``opts: ChatOptions``."""
+    """Add -m/--model, -s/--system, -i/--instructions, --think/--no-think, --effort and -x as
+    ``opts: ChatOptions``."""
     f = bundle("opts", ChatOptions, "model", "system", "think", "extra", "effort")(f)
+    f = with_instructions(f)
     f = extra_option("in the chat request (e.g. temperature=0.2)")(f)
     f = click.option("--effort", help="Reasoning effort, e.g. low or high (models whose catalog lists levels; "
                                       "`tai info MODEL` shows them).")(f)
     f = click.option("--think/--no-think", default=None,
                      help="Toggle reasoning on models that support it.")(f)
+    f = click.option("-i", "--instructions", is_flag=True,
+                     help="Add this folder's AGENTS.md (or CLAUDE.md) to the system prompt, as `tai agent` does.")(f)
     f = click.option("-s", "--system", help="System prompt.")(f)
     return click.option("-m", "--model", help="Chat model (default: a loaded one, or your default).")(f)
 

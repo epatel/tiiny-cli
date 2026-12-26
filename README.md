@@ -72,6 +72,7 @@ git diff | tai ask -m coder "review this diff"
 tai ask -f photo.jpg "what's in this picture?"   # vision model (Qwen3.6)
 tai ask --think --show-thinking "hard puzzle…"   # toggle reasoning
 tai ask --effort high "hard puzzle…"             # reasoning effort (models whose catalog lists levels; tai info shows them)
+tai ask -i "where are the tests?"                # add this folder's AGENTS.md (or CLAUDE.md) to the system prompt (also tai chat -i)
 
 tai chat                    # interactive; /help inside for commands
                             # /think hide shows a spinner instead of the reasoning text
